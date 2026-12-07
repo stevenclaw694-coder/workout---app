@@ -1,5 +1,5 @@
 // Everything is saved in this browser's localStorage. Use Export in History to back it up.
-const K = { history: 'wk.history', active: 'wk.active', settings: 'wk.settings' };
+const K = { history: 'wk.history', active: 'wk.active', settings: 'wk.settings', routines: 'wk.routines', exercises: 'wk.exercises' };
 
 function read(key, fallback) {
   try {
@@ -41,6 +41,26 @@ export function addSession(session) {
 }
 export const deleteSession = (id) => write(K.history, getHistory().filter((s) => s.id !== id));
 
+// Workouts the user built themselves.
+export const getRoutines = () => read(K.routines, []);
+export function saveRoutine(r) {
+  const all = getRoutines();
+  const i = all.findIndex((x) => x.id === r.id);
+  if (i >= 0) all[i] = r; else all.unshift(r);
+  return write(K.routines, all);
+}
+export const deleteRoutine = (id) => write(K.routines, getRoutines().filter((r) => r.id !== id));
+
+// Exercises the user added (no photos).
+export const getCustomExercises = () => read(K.exercises, []);
+export function saveCustomExercise(e) {
+  const all = getCustomExercises();
+  const i = all.findIndex((x) => x.id === e.id);
+  if (i >= 0) all[i] = e; else all.push(e);
+  return write(K.exercises, all);
+}
+export const deleteCustomExercise = (id) => write(K.exercises, getCustomExercises().filter((e) => e.id !== id));
+
 export const getActive = () => read(K.active, null);
 export const setActive = (w) => write(K.active, w);
 export function clearActive() {
@@ -77,7 +97,8 @@ export function lastDoneRoutine(routineId, history = getHistory()) {
 
 export function exportJSON() {
   return JSON.stringify({ app: 'workout', version: 1, exported: new Date().toISOString(),
-    settings: getSettings(), history: getHistory() }, null, 2);
+    settings: getSettings(), history: getHistory(),
+    routines: getRoutines(), exercises: getCustomExercises() }, null, 2);
 }
 
 export function importJSON(text) {
@@ -87,6 +108,14 @@ export function importJSON(text) {
   for (const s of data.history) byId.set(s.id, s);
   const merged = [...byId.values()].sort((a, b) => b.start - a.start);
   write(K.history, merged);
+  const mergeById = (key, incoming) => {
+    if (!Array.isArray(incoming)) return;
+    const m = new Map(read(key, []).map((x) => [x.id, x]));
+    for (const x of incoming) m.set(x.id, x);
+    write(key, [...m.values()]);
+  };
+  mergeById(K.routines, data.routines);
+  mergeById(K.exercises, data.exercises);
   if (data.settings) saveSettings({ ...getSettings(), ...data.settings });
   return data.history.length;
 }
