@@ -8,7 +8,10 @@ const $sheet = document.getElementById('sheet');
 const $overlay = document.getElementById('overlay');
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const routineById = (id) => ROUTINES.find((r) => r.id === id);
+// Custom exercises join the built-in library (they just have no photos).
+for (const e of store.getCustomExercises()) EXERCISES[e.id] = e;
+const allRoutines = () => [...store.getRoutines(), ...ROUTINES];
+const routineById = (id) => allRoutines().find((r) => r.id === id);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 const dateStr = (t) => new Date(t).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
 const timeStr = (t) => new Date(t).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
@@ -20,9 +23,101 @@ const startOfDay = (t) => new Date(t).setHours(0, 0, 0, 0);
 const target = (it) => (it.secs ? `${it.sets} × ${it.secs}s` : `${it.sets} × ${it.reps === 'max' ? 'to failure' : it.reps.replace('-', '–') + ' reps'}`);
 const repGuess = (reps) => (reps === 'max' ? '' : String(reps).split('-').pop());
 const unit = () => store.getSettings().unit;
+const exName = (id) => EXERCISES[id]?.name || id;
+const normReps = (v) => {
+  const t = String(v ?? '').trim().toLowerCase().replace(/[–—]/g, '-');
+  return t === 'max' || /^\d{1,3}(-\d{1,3})?$/.test(t) ? t : '10';
+};
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+
+function download(name, text, type) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+// Small modal helpers.
+const $modal = document.createElement('div');
+$modal.id = 'modal';
+$modal.hidden = true;
+document.body.append($modal);
+const closeModal = () => { $modal.hidden = true; $modal.innerHTML = ''; };
+
+function choose(title, options) {
+  $modal.hidden = false;
+  $modal.className = 'menu';
+  $modal.innerHTML = `<div class="panel"><h2>${esc(title)}</h2>
+    ${options.map((o, i) => `<button class="btn big ${o.cls || ''}" data-o="${i}">${esc(o.label)}</button>`).join('')}
+    <button class="btn big" data-o="x">Keep going</button></div>`;
+  $modal.onclick = (e) => {
+    if (e.target === $modal) return closeModal();
+    const b = e.target.closest('[data-o]');
+    if (!b) return;
+    closeModal();
+    if (b.dataset.o !== 'x') options[Number(b.dataset.o)].fn();
+  };
+}
+
+// Multi-select exercise picker. onDone gets the chosen exercise ids.
+function pickExercises(title, onDone) {
+  const sel = new Set();
+  let q = '';
+  $modal.hidden = false;
+  $modal.className = 'picker';
+  $modal.onclick = null;
+  $modal.innerHTML = `
+    <div class="ptop"><button class="iconbtn" id="pcancel" aria-label="Close">✕</button><h2 class="grow">${esc(title)}</h2></div>
+    <div class="pad"><input id="pq" type="search" placeholder="Search name or muscle…"></div>
+    <div class="plist" id="plist"></div>
+    <div class="actions pfoot">
+      <button class="btn" id="pnew">+ New exercise</button>
+      <button class="btn primary" id="pgo" disabled>Add</button>
+    </div>`;
+  const $list = $modal.querySelector('#plist');
+  const $go = $modal.querySelector('#pgo');
+  const draw = () => {
+    const needle = q.trim().toLowerCase();
+    const hits = Object.entries(EXERCISES).sort((a, b) => a[1].name.localeCompare(b[1].name))
+      .filter(([, e]) => !needle || (e.name + ' ' + e.muscles + ' ' + e.equipment).toLowerCase().includes(needle));
+    $list.innerHTML = hits.map(([id, e]) => `
+      <label class="row pick"><input type="checkbox" data-id="${id}" ${sel.has(id) ? 'checked' : ''}>
+        ${e.custom ? '<div class="thumb ph">🏋️</div>' : `<img class="thumb" src="${img(id)}" alt="" loading="lazy">`}
+        <div class="grow"><strong>${esc(e.name)}</strong><div class="muted small">${esc(e.muscles || 'Custom')}</div></div>
+      </label>`).join('') || '<p class="pad muted">No matches. Use “New exercise” to add it.</p>';
+  };
+  const count = () => { $go.disabled = !sel.size; $go.textContent = sel.size ? `Add ${sel.size}` : 'Add'; };
+  $list.onchange = (e) => {
+    const id = e.target.dataset.id;
+    if (e.target.checked) sel.add(id); else sel.delete(id);
+    count();
+  };
+  $modal.querySelector('#pq').oninput = (e) => { q = e.target.value; draw(); };
+  $modal.querySelector('#pcancel').onclick = closeModal;
+  $modal.querySelector('#pnew').onclick = () => {
+    const ex = createExercise(q.trim());
+    if (ex) { sel.add(ex.id); q = ''; $modal.querySelector('#pq').value = ''; draw(); count(); }
+  };
+  $go.onclick = () => { const ids = [...sel]; closeModal(); onDone(ids); };
+  draw();
+}
+
+function createExercise(suggest = '') {
+  const name = (prompt('Exercise name', suggest) || '').trim();
+  if (!name) return null;
+  const muscles = (prompt('Muscles worked (optional)', '') || '').trim();
+  const ex = { id: `c-${uid()}`, name, muscles, equipment: '', desc: '', cues: [], custom: true };
+  store.saveCustomExercise(ex);
+  EXERCISES[ex.id] = ex;
+  return ex;
+}
+
+// A planned exercise: { ex, sets, reps } or { ex, sets, secs }.
+const defaultItem = (ex) => ({ ex, sets: 3, reps: '10' });
 
 // Two photos stacked; a global ticker alternates them to show start/end position.
-const photo = (id, cls = '') => `<div class="photo ${cls}"><img src="${img(id, 0)}" alt="" loading="lazy"><img class="b" src="${img(id, 1)}" alt="" loading="lazy"></div>`;
+const photo = (id, cls = '') => EXERCISES[id]?.custom ? `<div class="photo ph ${cls}">🏋️</div>` : `<div class="photo ${cls}"><img src="${img(id, 0)}" alt="" loading="lazy"><img class="b" src="${img(id, 1)}" alt="" loading="lazy"></div>`;
 setInterval(() => document.body.classList.toggle('f1'), 1300);
 
 // ---------------------------------------------------------------- router
@@ -31,6 +126,7 @@ const routes = [
   [/^#?\/?$/, viewHome],
   [/^#\/routine\/([\w-]+)$/, viewRoutine],
   [/^#\/workout$/, viewWorkout],
+  [/^#\/build$/, viewBuild],
   [/^#\/hiit$/, viewHiit],
   [/^#\/library$/, viewLibrary],
   [/^#\/ex\/([\w-]+)$/, viewExercise],
@@ -64,6 +160,10 @@ function viewHome() {
   const history = store.getHistory();
   $app.innerHTML = `
     <header class="top"><h1>Workouts</h1></header>
+    <div class="actions homebtns">
+      <button class="btn big" id="quick">⚡ Quick workout</button>
+      <button class="btn big" id="build">＋ Build workout</button>
+    </div>
     <div class="cards">
     ${active ? `
       <a class="card resume" href="#/workout">
@@ -71,13 +171,13 @@ function viewHome() {
         <div class="muted">Started ${timeStr(active.start)} · ${doneSets(active)} sets done</div></div>
         <span class="btn">Resume</span>
       </a>` : ''}
-    ${ROUTINES.map((r) => {
+    ${allRoutines().map((r) => {
       const last = store.lastDoneRoutine(r.id, history);
       return `
       <a class="card routine" href="#/routine/${r.id}">
-        <div class="thumbs">${r.items.slice(0, 3).map((it) => `<img src="${img(it.ex)}" alt="" loading="lazy">`).join('')}</div>
+        <div class="thumbs">${r.items.slice(0, 3).map((it) => (EXERCISES[it.ex]?.custom ? '<span class="ph"></span>' : `<img src="${img(it.ex)}" alt="" loading="lazy">`)).join('')}</div>
         <div class="grow">
-          <div class="eyebrow">${esc(r.source)} · ${esc(r.day)}</div>
+          <div class="eyebrow">${esc(r.source)}${r.day ? ' · ' + esc(r.day) : ''}</div>
           <strong>${esc(r.name)}</strong>
           <div class="muted">${r.items.length} exercises · rest ${r.restNote || r.rest + 's'}${last ? ` · last ${daysAgo(last)}` : ''}</div>
         </div>
@@ -91,6 +191,13 @@ function viewHome() {
       <span class="chev">›</span>
     </a>
     </div>`;
+  $app.querySelector('#build').onclick = () => openBuilder({ id: null, name: '', rest: 60, items: [] });
+  $app.querySelector('#quick').onclick = () => pickExercises('Pick exercises', (ids) => {
+    if (!ids.length) return;
+    if (store.getActive() && !confirm(`Discard the in-progress "${store.getActive().name}" workout?`)) return;
+    store.setActive(newWorkout({ id: 'quick', name: 'Quick workout', rest: 60, items: ids.map(defaultItem) }));
+    location.hash = '#/workout';
+  });
 }
 
 // ---------------------------------------------------------------- routine
@@ -99,21 +206,31 @@ function viewRoutine(id) {
   const r = routineById(id);
   if (!r) return (location.hash = '#/');
   $app.innerHTML = `
-    <header class="top"><a class="back" href="#/">‹</a><div><div class="eyebrow">${esc(r.source)} · ${esc(r.day)}</div><h1>${esc(r.name)}</h1></div></header>
+    <header class="top"><a class="back" href="#/">‹</a><div><div class="eyebrow">${esc(r.source)}${r.day ? ' · ' + esc(r.day) : ''}</div><h1>${esc(r.name)}</h1></div></header>
     <p class="muted pad">${r.items.length} exercises · rest ${r.restNote || r.rest + 's'} between sets</p>
     <div class="list">
       ${r.items.map((it, i) => `
         <a class="row" href="#/ex/${it.ex}">
           <img class="thumb" src="${img(it.ex)}" alt="" loading="lazy">
-          <div class="grow"><strong>${i + 1}. ${esc(EXERCISES[it.ex].name)}</strong><div class="muted">${target(it)}</div></div>
+          <div class="grow"><strong>${i + 1}. ${esc(exName(it.ex))}</strong><div class="muted">${target(it)}</div></div>
           <span class="chev">›</span>
         </a>`).join('')}
+    </div>
+    <div class="actions">
+      ${r.custom ? '<button class="btn" id="edit">Edit</button><button class="btn danger" id="del">Delete</button>'
+        : '<button class="btn" id="copy">Customize a copy</button>'}
     </div>
     <div class="actions sticky">
       <button class="btn primary big" id="start">Start workout</button>
       <button class="btn big" id="circuit">Start with HIIT timer</button>
     </div>`;
   $app.querySelector('#start').onclick = () => startWorkout(r);
+  const copy = $app.querySelector('#copy');
+  if (copy) copy.onclick = () => openBuilder({ id: null, name: `${r.name} (copy)`, rest: r.rest, items: r.items.map((it) => ({ ...it })) });
+  const edit = $app.querySelector('#edit');
+  if (edit) edit.onclick = () => openBuilder({ id: r.id, name: r.name, rest: r.rest, items: r.items.map((it) => ({ ...it })) });
+  const del = $app.querySelector('#del');
+  if (del) del.onclick = () => { if (confirm(`Delete "${r.name}"? Logged history is kept.`)) { store.deleteRoutine(r.id); location.hash = '#/'; } };
   $app.querySelector('#circuit').onclick = () => {
     const s = store.getSettings();
     useRoutineInHiit(s.hiit, r);
@@ -133,20 +250,22 @@ function newWorkout(r) {
   const history = store.getHistory();
   return {
     id: uid(), routineId: r.id, name: r.name, start: Date.now(), idx: 0, rest: r.rest,
-    items: r.items.map((it) => {
-      const last = store.lastSetsFor(it.ex, history);
+    items: r.items.map((it) => makeItem(it, history)),
+  };
+}
+
+function makeItem(it, history = store.getHistory()) {
+  const last = store.lastSetsFor(it.ex, history);
+  return {
+    ex: it.ex, reps: it.reps || null, secs: it.secs || null,
+    sets: Array.from({ length: it.sets }, (_, i) => {
+      const prev = last?.sets[Math.min(i, last.sets.length - 1)];
       return {
-        ex: it.ex, reps: it.reps || null, secs: it.secs || null,
-        sets: Array.from({ length: it.sets }, (_, i) => {
-          const prev = last?.sets[Math.min(i, last.sets.length - 1)];
-          return {
-            w: prev?.w ?? '',
-            r: '',
-            s: it.secs ? String(prev?.s || it.secs) : '',
-            prev: prev ? prevLabel(prev) : '',
-            done: false,
-          };
-        }),
+        w: prev?.w ?? '',
+        r: '',
+        s: it.secs ? String(prev?.s || it.secs) : '',
+        prev: prev ? prevLabel(prev) : '',
+        done: false,
       };
     }),
   };
@@ -170,9 +289,9 @@ function viewWorkout() {
 
   $app.innerHTML = `
     <header class="top workout-top">
-      <button class="iconbtn" id="quit" aria-label="Discard workout">✕</button>
+      <button class="iconbtn" id="quit" aria-label="End or discard workout">✕</button>
       <div class="grow center"><strong>${esc(w.name)}</strong><div class="muted" id="elapsed">${fmt((Date.now() - w.start) / 1000)}</div></div>
-      <button class="btn primary" id="finish">Finish</button>
+      <button class="btn primary" id="finish">End</button>
     </header>
     <div class="chips" id="chips">
       ${w.items.map((x, i) => {
@@ -187,6 +306,8 @@ function viewWorkout() {
         <div class="eyebrow">Exercise ${w.idx + 1} of ${w.items.length}</div>
         <h2>${esc(ex.name)}</h2>
         <div class="target">${target({ sets: it.sets.length, reps: it.reps, secs: it.secs })} · rest ${w.rest}s</div>
+        <label class="tedit muted small">${it.secs ? 'Hold seconds' : 'Target reps'}
+          <input id="tgt" ${it.secs ? 'type="number" inputmode="numeric" min="1"' : 'type="text"'} value="${esc(it.secs || it.reps)}"></label>
         <details class="howto"><summary>How to</summary>
           <p>${esc(ex.desc)}</p>
           <ul>${ex.cues.map((c) => `<li>${esc(c)}</li>`).join('')}</ul>
@@ -216,6 +337,10 @@ function viewWorkout() {
       <button class="link" id="addset">+ Add set</button>
       ${it.sets.length > 1 ? '<button class="link" id="rmset">− Remove set</button>' : ''}
     </div>
+    <div class="pad setbtns">
+      <button class="link" id="addex">+ Add exercise</button>
+      ${w.items.length > 1 ? '<button class="link" id="rmex">Remove exercise</button>' : ''}
+    </div>
     <div class="actions navbtns">
       <button class="btn big" id="prev" ${w.idx === 0 ? 'disabled' : ''}>‹ Prev</button>
       <button class="btn big ${allDone ? 'primary' : ''}" id="next">${w.idx === w.items.length - 1 ? 'Finish' : 'Next ›'}</button>
@@ -242,11 +367,25 @@ function viewWorkout() {
   };
   $app.querySelector('#prev').onclick = () => go(w.idx - 1);
   $app.querySelector('#next').onclick = () => (w.idx < w.items.length - 1 ? go(w.idx + 1) : finishWorkout());
-  $app.querySelector('#finish').onclick = finishWorkout;
-  $app.querySelector('#quit').onclick = () => {
-    if (!confirm('Discard this workout? Nothing will be saved.')) return;
-    endWorkout();
-    location.hash = '#/';
+  $app.querySelector('#finish').onclick = () => endMenu(w);
+  $app.querySelector('#quit').onclick = () => endMenu(w);
+  $app.querySelector('#tgt').onchange = (e) => {
+    if (it.secs) it.secs = clamp(Number(e.target.value) || it.secs, 1, 600);
+    else it.reps = normReps(e.target.value);
+    save(); viewWorkout();
+  };
+  $app.querySelector('#addex').onclick = () => pickExercises('Add to workout', (ids) => {
+    if (!ids.length) return;
+    const first = w.items.length;
+    ids.forEach((id) => w.items.push(makeItem(defaultItem(id))));
+    w.idx = first; save(); viewWorkout(); window.scrollTo(0, 0);
+  });
+  const rmex = $app.querySelector('#rmex');
+  if (rmex) rmex.onclick = () => {
+    if (!confirm(`Remove ${ex.name} from this workout?`)) return;
+    w.items.splice(w.idx, 1);
+    w.idx = Math.min(w.idx, w.items.length - 1);
+    save(); viewWorkout();
   };
   $app.querySelector('#addset').onclick = () => {
     const lastSet = it.sets[it.sets.length - 1];
@@ -402,11 +541,29 @@ function finishWorkout() {
   }
   const total = w.items.reduce((a, it) => a + it.sets.length, 0);
   if (n < total && !confirm(`${n} of ${total} sets done. Finish and save anyway?`)) return;
-  const session = toSession(w);
+  saveWorkout(w);
+}
+
+function saveWorkout(w) {
+  const total = w.items.reduce((a, it) => a + it.sets.length, 0);
+  const session = toSession(w, { planned: total });
   store.addSession(session);
   endWorkout();
   sound.finish();
   location.hash = `#/session/${session.id}`;
+}
+
+// End early: save what's been done so far, or throw it away.
+function endMenu(w) {
+  const n = doneSets(w);
+  const total = w.items.reduce((a, it) => a + it.sets.length, 0);
+  const opts = [];
+  if (n) opts.push({ label: `End now & save (${n} of ${total} sets)`, cls: 'primary', fn: () => saveWorkout(w) });
+  opts.push({
+    label: 'Discard workout', cls: 'danger',
+    fn: () => { if (confirm('Discard this workout? Nothing will be saved.')) { endWorkout(); location.hash = '#/'; } },
+  });
+  choose('End workout', opts);
 }
 
 function toSession(w, extra = {}) {
@@ -489,7 +646,7 @@ function viewHiit() {
       <span class="muted small">Workout</span>
       <select id="routine">
         <option value="">None: plain interval timer</option>
-        ${ROUTINES.map((x) => `<option value="${x.id}" ${x.id === c.routine ? 'selected' : ''}>${esc(x.day)} · ${esc(x.name)} (${esc(x.source)})</option>`).join('')}
+        ${allRoutines().map((x) => `<option value="${x.id}" ${x.id === c.routine ? 'selected' : ''}>${x.day ? esc(x.day) + ' · ' : ''}${esc(x.name)} (${esc(x.source)})</option>`).join('')}
       </select>
     </label>
     ${r ? `
@@ -727,13 +884,118 @@ function runTimedRoutine(c, r) {
   });
 }
 
+// ---------------------------------------------------------------- builder
+
+let draft = null;
+function openBuilder(d) {
+  draft = d;
+  location.hash = '#/build';
+}
+
+function viewBuild() {
+  if (!draft) return (location.hash = '#/');
+  const d = draft;
+  $app.innerHTML = `
+    <header class="top">
+      <button class="iconbtn" id="bcancel" aria-label="Cancel">✕</button>
+      <h1 class="grow">${d.id ? 'Edit workout' : 'Build workout'}</h1>
+      <button class="btn primary" id="bsave">Save</button>
+    </header>
+    <div class="pad">
+      <label class="field"><span class="muted small">Name</span>
+        <input id="bname" type="text" maxlength="60" placeholder="e.g. Push day" value="${esc(d.name)}"></label>
+      <div class="stepper inline">
+        <div class="muted small">Rest between sets</div>
+        <div class="stepctl">
+          <button class="iconbtn" data-rest="-15">−</button>
+          <div class="val">${d.rest}s</div>
+          <button class="iconbtn" data-rest="15">+</button>
+        </div>
+      </div>
+    </div>
+    <div class="bitems">
+      ${d.items.map((it, i) => `
+        <div class="bitem" data-i="${i}">
+          <div class="bhead">
+            ${EXERCISES[it.ex]?.custom ? '<div class="thumb ph">🏋️</div>' : `<img class="thumb" src="${img(it.ex)}" alt="" loading="lazy">`}
+            <strong class="grow">${esc(exName(it.ex))}</strong>
+            <button class="iconbtn sm" data-act="up" ${i === 0 ? 'disabled' : ''} aria-label="Move up">↑</button>
+            <button class="iconbtn sm" data-act="down" ${i === d.items.length - 1 ? 'disabled' : ''} aria-label="Move down">↓</button>
+            <button class="iconbtn sm" data-act="rm" aria-label="Remove">✕</button>
+          </div>
+          <div class="bctl">
+            <div class="stepctl">
+              <button class="iconbtn sm" data-act="sets-" aria-label="Fewer sets">−</button>
+              <div class="val sm">${it.sets} sets</div>
+              <button class="iconbtn sm" data-act="sets+" aria-label="More sets">+</button>
+            </div>
+            <span class="muted">×</span>
+            ${it.secs
+              ? `<input data-f="secs" type="number" inputmode="numeric" min="1" value="${it.secs}"><span class="muted small">sec</span>`
+              : `<input data-f="reps" type="text" inputmode="text" value="${esc(it.reps)}"><span class="muted small">reps</span>`}
+            <button class="link" data-act="mode">${it.secs ? 'Use reps' : 'Use timer'}</button>
+          </div>
+        </div>`).join('') || '<p class="pad muted">No exercises yet. Add some below.</p>'}
+    </div>
+    <div class="actions"><button class="btn big" id="badd">＋ Add exercises</button></div>
+    <p class="pad small muted">Reps can be a number (10), a range (8-12) or “max”.</p>`;
+
+  $app.querySelector('#bname').oninput = (e) => { d.name = e.target.value; };
+  $app.querySelectorAll('[data-rest]').forEach((b) => (b.onclick = () => {
+    d.rest = clamp(d.rest + Number(b.dataset.rest), 0, 600); viewBuild();
+  }));
+  $app.querySelector('#badd').onclick = () => pickExercises('Add exercises', (ids) => {
+    ids.forEach((id) => d.items.push(defaultItem(id)));
+    viewBuild();
+  });
+  $app.querySelector('.bitems').oninput = (e) => {
+    const inp = e.target.closest('input');
+    if (!inp) return;
+    const it = d.items[Number(inp.closest('.bitem').dataset.i)];
+    if (inp.dataset.f === 'secs') it.secs = clamp(Number(inp.value) || 30, 1, 600);
+    else it.reps = inp.value;
+  };
+  $app.querySelector('.bitems').onclick = (e) => {
+    const b = e.target.closest('[data-act]');
+    if (!b) return;
+    const i = Number(b.closest('.bitem').dataset.i);
+    const it = d.items[i];
+    const act = b.dataset.act;
+    if (it.reps != null) it.reps = normReps(it.reps);
+    if (act === 'up' || act === 'down') {
+      const j = act === 'up' ? i - 1 : i + 1;
+      [d.items[i], d.items[j]] = [d.items[j], d.items[i]];
+    } else if (act === 'rm') d.items.splice(i, 1);
+    else if (act === 'sets-') it.sets = clamp(it.sets - 1, 1, 20);
+    else if (act === 'sets+') it.sets = clamp(it.sets + 1, 1, 20);
+    else if (act === 'mode') {
+      if (it.secs) { delete it.secs; it.reps = '10'; } else { delete it.reps; it.secs = 30; }
+    }
+    viewBuild();
+  };
+  $app.querySelector('#bcancel').onclick = () => {
+    if (confirm('Discard your changes?')) { draft = null; history.length > 1 ? history.back() : (location.hash = '#/'); }
+  };
+  $app.querySelector('#bsave').onclick = () => {
+    if (!d.items.length) return alert('Add at least one exercise first.');
+    const r = {
+      id: d.id || `my-${uid()}`, name: d.name.trim() || 'My workout', source: 'My workouts', day: '',
+      rest: d.rest, custom: true,
+      items: d.items.map((it) => (it.secs ? { ex: it.ex, sets: it.sets, secs: it.secs } : { ex: it.ex, sets: it.sets, reps: normReps(it.reps) })),
+    };
+    store.saveRoutine(r);
+    draft = null;
+    location.replace(`#/routine/${r.id}`);
+  };
+}
+
 // ---------------------------------------------------------------- library
 
 let libQuery = '';
 function viewLibrary() {
   const all = Object.entries(EXERCISES).sort((a, b) => a[1].name.localeCompare(b[1].name));
   $app.innerHTML = `
-    <header class="top"><h1>Exercises</h1></header>
+    <header class="top"><h1>Exercises</h1><button class="btn" id="newex" style="margin-left:auto">＋ New</button></header>
     <div class="pad"><input id="q" type="search" placeholder="Search name or muscle…" value="${esc(libQuery)}"></div>
     <div class="list" id="exlist"></div>`;
   const $list = $app.querySelector('#exlist');
@@ -742,12 +1004,13 @@ function viewLibrary() {
     const hits = all.filter(([, e]) => !q || (e.name + ' ' + e.muscles + ' ' + e.equipment).toLowerCase().includes(q));
     $list.innerHTML = hits.map(([id, e]) => `
       <a class="row" href="#/ex/${id}">
-        <img class="thumb" src="${img(id)}" alt="" loading="lazy">
-        <div class="grow"><strong>${esc(e.name)}</strong><div class="muted small">${esc(e.muscles)}</div></div>
+        ${e.custom ? '<div class="thumb ph">🏋️</div>' : `<img class="thumb" src="${img(id)}" alt="" loading="lazy">`}
+        <div class="grow"><strong>${esc(e.name)}</strong><div class="muted small">${esc(e.muscles || 'Custom exercise')}</div></div>
         <span class="chev">›</span>
       </a>`).join('') || '<p class="pad muted">No matches.</p>';
   };
   $app.querySelector('#q').oninput = (e) => { libQuery = e.target.value; draw(); };
+  $app.querySelector('#newex').onclick = () => { const ex = createExercise(); if (ex) viewLibrary(); };
   draw();
 }
 
@@ -757,7 +1020,7 @@ function viewExercise(id) {
   const history = store.getHistory();
   const last = store.lastSetsFor(id, history);
   const best = store.bestSetFor(id, history);
-  const inRoutines = ROUTINES.filter((r) => r.items.some((it) => it.ex === id));
+  const inRoutines = allRoutines().filter((r) => r.items.some((it) => it.ex === id));
   const u = unit();
   const setTxt = (s) => (s.s ? `${s.s}s` : `${s.w !== '' && s.w != null ? `${s.w} ${u} × ` : ''}${s.r}`);
   $app.innerHTML = `
@@ -765,27 +1028,104 @@ function viewExercise(id) {
     <div class="exdetail">
     ${photo(id, 'large')}
     <div class="pad">
-      <p>${esc(e.desc)}</p>
-      <h3>Form cues</h3>
-      <ul>${e.cues.map((c) => `<li>${esc(c)}</li>`).join('')}</ul>
+      ${e.desc ? `<p>${esc(e.desc)}</p>` : ''}
+      ${e.cues.length ? `<h3>Form cues</h3><ul>${e.cues.map((c) => `<li>${esc(c)}</li>`).join('')}</ul>` : ''}
       <dl class="facts">
-        <dt>Muscles</dt><dd>${esc(e.muscles)}</dd>
-        <dt>Equipment</dt><dd>${esc(e.equipment)}</dd>
+        ${e.muscles ? `<dt>Muscles</dt><dd>${esc(e.muscles)}</dd>` : ''}
+        ${e.equipment ? `<dt>Equipment</dt><dd>${esc(e.equipment)}</dd>` : ''}
         <dt>In routines</dt><dd>${inRoutines.map((r) => {
           const it = r.items.find((x) => x.ex === id);
           return `<a href="#/routine/${r.id}">${esc(r.source)}: ${esc(r.name)}</a> (${target(it)})`;
-        }).join('<br>')}</dd>
+        }).join('<br>') || '—'}</dd>
       </dl>
       <h3>Your log</h3>
       ${last ? `
         <p><span class="muted">Last (${dateStr(last.date)}):</span> ${last.sets.map(setTxt).join(', ')}</p>
         <p><span class="muted">Best set:</span> ${setTxt(best)} <span class="muted small">(${dateStr(best.date)})</span></p>`
         : '<p class="muted">Not logged yet.</p>'}
+      ${e.custom ? '<div class="actions"><button class="btn" id="rename">Rename</button><button class="btn danger" id="delex">Delete exercise</button></div>' : ''}
     </div>
     </div>`;
+  if (e.custom) {
+    $app.querySelector('#rename').onclick = () => {
+      const name = (prompt('Exercise name', e.name) || '').trim();
+      if (name) { e.name = name; store.saveCustomExercise(e); viewExercise(id); }
+    };
+    $app.querySelector('#delex').onclick = () => {
+      if (!confirm(`Delete "${e.name}"? It will also be removed from your saved workouts.`)) return;
+      for (const r of store.getRoutines()) {
+        const items = r.items.filter((it) => it.ex !== id);
+        if (items.length !== r.items.length) store.saveRoutine({ ...r, items });
+      }
+      store.deleteCustomExercise(id);
+      delete EXERCISES[id];
+      location.hash = '#/library';
+    };
+  }
 }
 
 // ---------------------------------------------------------------- history & settings
+
+let histMode = 'list';
+let cal = (() => { const n = new Date(); return { y: n.getFullYear(), m: n.getMonth(), sel: null }; })();
+const dayKey = (t) => { const d = new Date(t); return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`; };
+
+const sessionRow = (x) => `
+  <a class="row" href="#/session/${x.id}">
+    <div class="grow"><strong>${esc(x.name)}</strong>
+    <div class="muted small">${dateStr(x.start)} · ${fmt((x.end - x.start) / 1000)}${x.type === 'hiit' ? ` · ${x.hiit.roundsDone} sets` : ` · ${x.entries.reduce((a, e) => a + e.sets.length, 0)} sets`}</div></div>
+    <span class="chev">›</span>
+  </a>`;
+
+function calendarHtml(h) {
+  const byDay = new Map();
+  for (const x of h) { const k = dayKey(x.start); byDay.set(k, [...(byDay.get(k) || []), x]); }
+  const first = new Date(cal.y, cal.m, 1);
+  const days = new Date(cal.y, cal.m + 1, 0).getDate();
+  const today = dayKey(Date.now());
+  const cells = [];
+  for (let i = 0; i < first.getDay(); i++) cells.push('<span></span>');
+  for (let d = 1; d <= days; d++) {
+    const k = `${cal.y}-${cal.m}-${d}`;
+    const n = (byDay.get(k) || []).length;
+    cells.push(`<button class="day ${n ? 'has' : ''} ${k === today ? 'today' : ''} ${k === cal.sel ? 'sel' : ''}" data-k="${k}">${d}${n ? `<i>${n > 1 ? n : ''}</i>` : ''}</button>`);
+  }
+  const month = first.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+  const inMonth = h.filter((x) => { const d = new Date(x.start); return d.getFullYear() === cal.y && d.getMonth() === cal.m; });
+  const picked = cal.sel ? byDay.get(cal.sel) || [] : [];
+  return `
+    <div class="cal pad">
+      <div class="calhead">
+        <button class="iconbtn" data-nav="-1" aria-label="Previous month">‹</button>
+        <strong class="grow center">${esc(month)}</strong>
+        <button class="iconbtn" data-nav="1" aria-label="Next month">›</button>
+      </div>
+      <div class="calgrid">
+        ${['S', 'M', 'T', 'W', 'T', 'F', 'S'].map((d) => `<span class="dow">${d}</span>`).join('')}
+        ${cells.join('')}
+      </div>
+      <p class="muted small center">${inMonth.length} workout${inMonth.length === 1 ? '' : 's'} this month</p>
+    </div>
+    <div class="list">
+      ${cal.sel ? (picked.map(sessionRow).join('') || '<p class="pad muted">Rest day. Nothing logged.</p>') : '<p class="pad muted">Tap a day to see its workouts.</p>'}
+    </div>`;
+}
+
+function exportCSV() {
+  const u = unit();
+  const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const rows = [['Date', 'Start time', 'Workout', 'Duration (min)', 'Exercise', 'Set', `Weight (${u})`, 'Reps', 'Seconds']];
+  const pad2 = (n) => String(n).padStart(2, '0');
+  for (const x of [...store.getHistory()].reverse()) {
+    const d = new Date(x.start);
+    const base = [`${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`, `${pad2(d.getHours())}:${pad2(d.getMinutes())}`, x.name, ((x.end - x.start) / 60000).toFixed(1)];
+    if (x.type === 'hiit') rows.push([...base, 'HIIT intervals', '', '', '', x.hiit.roundsDone * x.hiit.work]);
+    for (const e of x.entries || []) {
+      e.sets.forEach((s, i) => rows.push([...base, exName(e.ex), i + 1, s.w ?? '', s.s ? '' : (s.r ?? ''), s.s ?? '']));
+    }
+  }
+  download(`workout-history-${new Date().toISOString().slice(0, 10)}.csv`, rows.map((r) => r.map(q).join(',')).join('\r\n'), 'text/csv');
+}
 
 function viewHistory() {
   const h = store.getHistory();
@@ -798,46 +1138,53 @@ function viewHistory() {
       <div><strong>${thisWeek}</strong><span class="muted small">last 7 days</span></div>
       <div><strong>${h.length}</strong><span class="muted small">total sessions</span></div>
     </div>
-    <div class="list">
-      ${h.map((x) => `
-        <a class="row" href="#/session/${x.id}">
-          <div class="grow"><strong>${esc(x.name)}</strong>
-          <div class="muted small">${dateStr(x.start)} · ${fmt((x.end - x.start) / 1000)}${x.type === 'hiit' ? ` · ${x.hiit.roundsDone} sets` : ` · ${x.entries.reduce((a, e) => a + e.sets.length, 0)} sets`}</div></div>
-          <span class="chev">›</span>
-        </a>`).join('') || '<p class="pad muted">No workouts yet. Go lift something.</p>'}
+    <div class="chips">
+      <button class="chip ${histMode === 'list' ? 'on' : ''}" data-mode="list">List</button>
+      <button class="chip ${histMode === 'cal' ? 'on' : ''}" data-mode="cal">Calendar</button>
     </div>
-    <h2 class="pad">Settings</h2>
+    <div id="hbody">${histMode === 'cal' ? calendarHtml(h)
+      : `<div class="list">${h.map(sessionRow).join('') || '<p class="pad muted">No workouts yet. Go lift something.</p>'}</div>`}</div>
+    <h2 class="pad">Export &amp; settings</h2>
     <div class="settings pad">
       <label class="toggle"><span>Weight unit</span>
         <select id="unit"><option ${s.unit === 'lb' ? 'selected' : ''}>lb</option><option ${s.unit === 'kg' ? 'selected' : ''}>kg</option></select></label>
       <label class="toggle"><span>Sounds</span><input type="checkbox" id="snd" ${s.sound ? 'checked' : ''}></label>
       <label class="toggle"><span>Vibration</span><input type="checkbox" id="vib" ${s.vibrate ? 'checked' : ''}></label>
-      <p class="muted small">Your log lives only in this browser on this device. Export a backup now and then.</p>
+      <p class="muted small">Your log lives only in this browser on this device. Export a spreadsheet (CSV) to open in Excel or Sheets, or a full backup (JSON, includes your custom workouts) to restore later.</p>
       <div class="actions">
+        <button class="btn" id="exportcsv">Export CSV</button>
         <button class="btn" id="export">Export backup</button>
         <label class="btn">Import backup<input type="file" id="import" accept="application/json,.json" hidden></label>
       </div>
       <p class="muted small">Exercise photos: <a href="https://github.com/yuhonas/free-exercise-db" target="_blank" rel="noopener">free-exercise-db</a> (public domain).</p>
     </div>`;
+  $app.querySelectorAll('[data-mode]').forEach((b) => (b.onclick = () => { histMode = b.dataset.mode; viewHistory(); }));
+  if (histMode === 'cal') {
+    const body = $app.querySelector('#hbody');
+    body.onclick = (e) => {
+      const nav = e.target.closest('[data-nav]');
+      const day = e.target.closest('[data-k]');
+      if (nav) {
+        const d = new Date(cal.y, cal.m + Number(nav.dataset.nav), 1);
+        cal.y = d.getFullYear(); cal.m = d.getMonth(); cal.sel = null;
+      } else if (day) cal.sel = cal.sel === day.dataset.k ? null : day.dataset.k;
+      else return;
+      body.innerHTML = calendarHtml(h);
+    };
+  }
   const upd = (fn) => { const x = store.getSettings(); fn(x); store.saveSettings(x); };
   $app.querySelector('#unit').onchange = (e) => upd((x) => (x.unit = e.target.value));
   $app.querySelector('#snd').onchange = (e) => upd((x) => (x.sound = e.target.checked));
   $app.querySelector('#vib').onchange = (e) => upd((x) => (x.vibrate = e.target.checked));
-  $app.querySelector('#export').onclick = () => {
-    const blob = new Blob([store.exportJSON()], { type: 'application/json' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `workout-backup-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-  };
+  $app.querySelector('#exportcsv').onclick = exportCSV;
+  $app.querySelector('#export').onclick = () => download(`workout-backup-${new Date().toISOString().slice(0, 10)}.json`, store.exportJSON(), 'application/json');
   $app.querySelector('#import').onchange = async (e) => {
     const f = e.target.files[0];
     if (!f) return;
     try {
       const n = store.importJSON(await f.text());
-      alert(`Imported ${n} sessions.`);
-      viewHistory();
+      alert(`Imported ${n} sessions. Reloading to pick up custom workouts.`);
+      location.reload();
     } catch (err) {
       alert(`Import failed: ${err.message}`);
     }
@@ -855,7 +1202,7 @@ function viewSession(id) {
       <div><strong>${fmt((x.end - x.start) / 1000)}</strong><span class="muted small">duration</span></div>
       ${x.type === 'hiit'
         ? `<div><strong>${x.hiit.roundsDone}/${x.hiit.rounds}</strong><span class="muted small">sets (${x.hiit.work}s / ${x.hiit.rest}s)</span></div>`
-        : `<div><strong>${x.entries.reduce((a, e) => a + e.sets.length, 0)}</strong><span class="muted small">sets</span></div>
+        : `<div><strong>${x.entries.reduce((a, e) => a + e.sets.length, 0)}${x.planned ? `/${x.planned}` : ''}</strong><span class="muted small">sets${x.planned && x.entries.reduce((a, e) => a + e.sets.length, 0) < x.planned ? ' (ended early)' : ''}</span></div>
            ${volume ? `<div><strong>${Math.round(volume).toLocaleString()}</strong><span class="muted small">${u} volume</span></div>` : ''}`}
     </div>
     <div class="list">
@@ -883,7 +1230,7 @@ render();
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   navigator.serviceWorker.register('sw.js').then(() => {
     // Warm the offline cache with every exercise photo.
-    const urls = Object.keys(EXERCISES).flatMap((id) => [img(id, 0), img(id, 1)]);
+    const urls = Object.keys(EXERCISES).filter((id) => !EXERCISES[id].custom).flatMap((id) => [img(id, 0), img(id, 1)]);
     caches.open('wk-img-v1').then((c) => c.addAll(urls)).catch(() => {});
   }).catch(() => {});
 }

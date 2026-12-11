@@ -1,6 +1,6 @@
 // Offline support. App files: network first (so updates show up), cache fallback.
 // Photos: cache first (they never change).
-const SHELL = 'wk-shell-v2';
+const SHELL = 'wk-shell-v3';
 const IMGS = 'wk-img-v1';
 const SHELL_FILES = [
   './', 'index.html', 'css/app.css', 'manifest.webmanifest',
@@ -24,8 +24,7 @@ self.addEventListener('fetch', (e) => {
 
   if (url.pathname.includes('/img/')) {
     e.respondWith(caches.match(e.request).then((hit) => hit || fetch(e.request).then((res) => {
-      const copy = res.clone();
-      caches.open(IMGS).then((c) => c.put(e.request, copy));
+      if (res.ok) { const copy = res.clone(); caches.open(IMGS).then((c) => c.put(e.request, copy)); }
       return res;
     })));
     return;
