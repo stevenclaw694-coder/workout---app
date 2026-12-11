@@ -51,3 +51,5 @@ After you change app files, bump `SHELL` in `sw.js` so installed copies refresh.
 - The Reynolds poster labels one exercise "Incline Press", but its drawing shows a rear-foot-elevated split squat. The app uses **Bulgarian Split Squat** for it.
 - Beeps need one tap in the app before they can play (a browser rule), and they won't play while the screen is off. The app keeps the screen awake during workouts and HIIT to avoid that. On Android, the timers also vibrate.
 - Photos: [free-exercise-db](https://github.com/yuhonas/free-exercise-db), released into the public domain (Unlicense).
+
+- 
