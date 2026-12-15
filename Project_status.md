@@ -5,7 +5,7 @@ Last updated: 2026-12-15
 ## Done
 - Original app: poster routines, set logging, rest timer, timed holds, HIIT timer, exercise library, history, backup export/import.
 - PR #1 (merged): custom workout builder (sets, reps/range/max or timed, reorder, edit, delete), copy of built-in routines, Quick workout, add/remove exercises and edit target reps mid-workout, custom exercises (create, rename, delete), End now & save / Discard, session shows "ended early", History list/calendar toggle, CSV export, JSON backup now includes custom workouts and exercises.
-- Skip exercise mid-workout (not recorded; Restore to undo; session shows what was skipped).
+- Skip exercise mid-workout: one "Skip exercise" link, nothing else about the running workout changed (not recorded; session shows what was skipped). Doing a set on a skipped exercise un-skips it.
 - Edit button on every workout page: drag the ⋮⋮ handles to reorder before starting. Custom workouts save the order; built-in ones store an order override (included in backup) with Reset order. Builder also uses drag handles.
 - Edit mode on a saved workout has "Edit name, sets & exercises" and "Delete workout" (they existed but were buried at the bottom of the page).
 
