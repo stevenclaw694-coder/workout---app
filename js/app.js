@@ -247,7 +247,7 @@ function viewRoutine(id) {
   const editing = editingId === id;
   const reordered = !r.custom && r.items.some((it) => it._i != null);
   $app.innerHTML = `
-    <header class="top"><a class="back" href="#/">‹</a><div class="grow"><div class="eyebrow">${esc(r.source)}${r.day ? ' · ' + esc(r.day) : ''}</div><h1>${esc(r.name)}</h1></div>
+    <header class="top"><a class="back" href="#/">‹</a><div class="grow"><div class="eyebrow">${editing ? 'Editing workout' : esc(r.source) + (r.day ? ' · ' + esc(r.day) : '')}</div><h1>${esc(r.name)}</h1></div>
       <button class="btn ${editing ? 'primary' : ''}" id="toggle">${editing ? 'Done' : 'Edit'}</button></header>
     <p class="muted pad">${editing ? 'Drag the dots to reorder. The new order is used when you start.' : `${r.items.length} exercises · rest ${r.restNote || r.rest + 's'} between sets`}</p>
     <div class="list" id="rlist">
@@ -333,7 +333,6 @@ function makeItem(it, history = store.getHistory()) {
 
 const prevLabel = (s) => (s.s ? `${s.s}s` : `${s.w ? s.w + '×' : ''}${s.r || '—'}`);
 const nextIdx = (w, from) => w.items.findIndex((x, i) => i > from && !x.skipped);
-const prevIdx = (w, from) => { for (let i = from - 1; i >= 0; i--) if (!w.items[i].skipped) return i; return -1; };
 // Sets still planned: skipped exercises only count what was already logged.
 const plannedSets = (w) => w.items.reduce((a, it) => a + (it.skipped ? it.sets.filter((s) => s.done).length : it.sets.length), 0);
 const doneSets = (w) => w.items.reduce((n, it) => n + it.sets.filter((s) => s.done).length, 0);
@@ -360,14 +359,14 @@ function viewWorkout() {
     <div class="chips" id="chips">
       ${w.items.map((x, i) => {
         const d = x.sets.filter((s) => s.done).length;
-        return `<button class="chip ${i === w.idx ? 'on' : ''} ${d === x.sets.length ? 'done' : ''} ${x.skipped ? 'skipped' : ''}" data-i="${i}">${i + 1}. ${esc(EXERCISES[x.ex].name)}</button>`;
+        return `<button class="chip ${i === w.idx ? 'on' : ''} ${d === x.sets.length || x.skipped ? 'done' : ''}" data-i="${i}">${i + 1}. ${esc(EXERCISES[x.ex].name)}</button>`;
       }).join('')}
     </div>
     <div class="wbody">
     <section class="excard">
       ${photo(it.ex, 'large')}
       <div class="pad">
-        <div class="eyebrow">Exercise ${w.idx + 1} of ${w.items.length}${it.skipped ? ' · skipped' : ''}</div>
+        <div class="eyebrow">Exercise ${w.idx + 1} of ${w.items.length}</div>
         <h2>${esc(ex.name)}</h2>
         <div class="target">${target({ sets: it.sets.length, reps: it.reps, secs: it.secs })} · rest ${w.rest}s</div>
         <label class="tedit muted small">${it.secs ? 'Hold seconds' : 'Target reps'}
@@ -403,13 +402,12 @@ function viewWorkout() {
     </div>
     <div class="pad setbtns">
       <button class="link" id="addex">+ Add exercise</button>
-      ${it.skipped ? '<button class="link" id="skip">Restore exercise</button>'
-        : w.items.some((x, i) => i !== w.idx && !x.skipped) ? '<button class="link" id="skip">Skip exercise</button>' : ''}
+      <button class="link" id="skip">Skip exercise</button>
       ${w.items.length > 1 ? '<button class="link" id="rmex">Remove exercise</button>' : ''}
     </div>
     <div class="actions navbtns">
-      <button class="btn big" id="prev" ${prevIdx(w, w.idx) < 0 ? 'disabled' : ''}>‹ Prev</button>
-      <button class="btn big ${allDone ? 'primary' : ''}" id="next">${nextIdx(w, w.idx) < 0 ? 'Finish' : 'Next ›'}</button>
+      <button class="btn big" id="prev" ${w.idx === 0 ? 'disabled' : ''}>‹ Prev</button>
+      <button class="btn big ${allDone ? 'primary' : ''}" id="next">${w.idx === w.items.length - 1 ? 'Finish' : 'Next ›'}</button>
     </div>
     </div>
     </div>`;
@@ -431,21 +429,15 @@ function viewWorkout() {
     const b = e.target.closest('[data-i]');
     if (b) go(Number(b.dataset.i));
   };
-  $app.querySelector('#prev').onclick = () => go(prevIdx(w, w.idx));
-  $app.querySelector('#next').onclick = () => (nextIdx(w, w.idx) >= 0 ? go(nextIdx(w, w.idx)) : finishWorkout());
-  const skip = $app.querySelector('#skip');
-  if (skip) skip.onclick = () => {
-    if (it.skipped) { delete it.skipped; save(); return viewWorkout(); }
+  $app.querySelector('#prev').onclick = () => go(w.idx - 1);
+  $app.querySelector('#next').onclick = () => (w.idx < w.items.length - 1 ? go(w.idx + 1) : finishWorkout());
+  // Skip: this exercise isn't recorded; move on to the next one (or finish if it was the last).
+  $app.querySelector('#skip').onclick = () => {
+    if (it.sets.some((x) => x.done) && !confirm('Sets are already logged here. Skip the rest?')) return;
     it.skipped = true;
     closeRest();
-    const n = nextIdx(w, w.idx);
-    if (n >= 0) return go(n);
-    // Nothing left after this one: go back to the last unskipped exercise, or finish.
-    const p = prevIdx(w, w.idx);
-    save();
-    if (p >= 0 && w.items.some((x) => !x.skipped && x.sets.some((s) => !s.done))) return go(p);
-    viewWorkout();
-    finishWorkout();
+    if (w.idx < w.items.length - 1) return go(w.idx + 1);
+    save(); viewWorkout(); finishWorkout();
   };
   $app.querySelector('#finish').onclick = () => endMenu(w);
   $app.querySelector('#quit').onclick = () => endMenu(w);
@@ -502,6 +494,7 @@ function viewWorkout() {
       if (s.done) { s.done = false; save(); return viewWorkout(); }
       if (!it.secs && s.r === '') s.r = repGuess(it.reps);
       s.done = true;
+      delete it.skipped;
       save();
       afterSet(w, it, i);
     } else if (hold) {
@@ -510,6 +503,7 @@ function viewWorkout() {
       runHold(ex.name, secs, () => {
         it.sets[i].s = String(secs);
         it.sets[i].done = true;
+        delete it.skipped;
         save();
         afterSet(w, it, i);
       });
