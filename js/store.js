@@ -1,5 +1,5 @@
 // Everything is saved in this browser's localStorage. Use Export in History to back it up.
-const K = { history: 'wk.history', active: 'wk.active', settings: 'wk.settings', routines: 'wk.routines', exercises: 'wk.exercises' };
+const K = { history: 'wk.history', active: 'wk.active', settings: 'wk.settings', routines: 'wk.routines', exercises: 'wk.exercises', order: 'wk.order' };
 
 function read(key, fallback) {
   try {
@@ -51,6 +51,14 @@ export function saveRoutine(r) {
 }
 export const deleteRoutine = (id) => write(K.routines, getRoutines().filter((r) => r.id !== id));
 
+// Saved exercise order for built-in routines: { routineId: [original item indexes] }.
+export const getOrders = () => read(K.order, {});
+export function setOrder(id, order) {
+  const all = getOrders();
+  if (order) all[id] = order; else delete all[id];
+  return write(K.order, all);
+}
+
 // Exercises the user added (no photos).
 export const getCustomExercises = () => read(K.exercises, []);
 export function saveCustomExercise(e) {
@@ -98,7 +106,7 @@ export function lastDoneRoutine(routineId, history = getHistory()) {
 export function exportJSON() {
   return JSON.stringify({ app: 'workout', version: 1, exported: new Date().toISOString(),
     settings: getSettings(), history: getHistory(),
-    routines: getRoutines(), exercises: getCustomExercises() }, null, 2);
+    routines: getRoutines(), exercises: getCustomExercises(), order: getOrders() }, null, 2);
 }
 
 export function importJSON(text) {
@@ -116,6 +124,7 @@ export function importJSON(text) {
   };
   mergeById(K.routines, data.routines);
   mergeById(K.exercises, data.exercises);
+  if (data.order && typeof data.order === 'object') write(K.order, { ...getOrders(), ...data.order });
   if (data.settings) saveSettings({ ...getSettings(), ...data.settings });
   return data.history.length;
 }
