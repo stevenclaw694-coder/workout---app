@@ -10,7 +10,13 @@ const $overlay = document.getElementById('overlay');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 // Custom exercises join the built-in library (they just have no photos).
 for (const e of store.getCustomExercises()) EXERCISES[e.id] = e;
-const allRoutines = () => [...store.getRoutines(), ...ROUTINES];
+// Built-in routines can be reordered; the saved order is applied here (_i = original index).
+function withOrder(r) {
+  const o = store.getOrders()[r.id];
+  if (!o || o.length !== r.items.length || o.some((i) => !r.items[i])) return r;
+  return { ...r, items: o.map((i) => ({ ...r.items[i], _i: i })) };
+}
+const allRoutines = () => [...store.getRoutines(), ...ROUTINES.map(withOrder)];
 const routineById = (id) => allRoutines().find((r) => r.id === id);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 const dateStr = (t) => new Date(t).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
@@ -120,6 +126,38 @@ const defaultItem = (ex) => ({ ex, sets: 3, reps: '10' });
 const photo = (id, cls = '') => EXERCISES[id]?.custom ? `<div class="photo ph ${cls}">🏋️</div>` : `<div class="photo ${cls}"><img src="${img(id, 0)}" alt="" loading="lazy"><img class="b" src="${img(id, 1)}" alt="" loading="lazy"></div>`;
 setInterval(() => document.body.classList.toggle('f1'), 1300);
 
+// Drag-to-reorder: grab a handle and move the row. Calls onDrop with the new order of data-i values.
+function sortable(container, { item, handle, onDrop }) {
+  container.addEventListener('pointerdown', (e) => {
+    const h = e.target.closest(handle);
+    if (!h) return;
+    const el = h.closest(item);
+    e.preventDefault();
+    el.classList.add('dragging');
+    const move = (ev) => {
+      if (ev.clientY < 90) window.scrollBy(0, -14);
+      else if (ev.clientY > window.innerHeight - 110) window.scrollBy(0, 14);
+      const sibs = [...container.querySelectorAll(item)].filter((x) => x !== el);
+      const before = sibs.find((s) => { const r = s.getBoundingClientRect(); return ev.clientY < r.top + r.height / 2; });
+      if (before) { if (el.nextElementSibling !== before) container.insertBefore(el, before); }
+      else if (sibs.length && sibs[sibs.length - 1].nextElementSibling !== el) sibs[sibs.length - 1].after(el);
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+      el.classList.remove('dragging');
+      const order = [...container.querySelectorAll(item)].map((x) => Number(x.dataset.i));
+      if (order.some((v, i) => v !== i)) onDrop(order);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
+  });
+}
+
+const thumbImg = (id) => (EXERCISES[id]?.custom ? '<div class="thumb ph">🏋️</div>' : `<img class="thumb" src="${img(id)}" alt="" loading="lazy">`);
+
 // ---------------------------------------------------------------- router
 
 const routes = [
@@ -202,35 +240,57 @@ function viewHome() {
 
 // ---------------------------------------------------------------- routine
 
+let editingId = null;
 function viewRoutine(id) {
   const r = routineById(id);
   if (!r) return (location.hash = '#/');
+  const editing = editingId === id;
+  const reordered = !r.custom && r.items.some((it) => it._i != null);
   $app.innerHTML = `
-    <header class="top"><a class="back" href="#/">‹</a><div><div class="eyebrow">${esc(r.source)}${r.day ? ' · ' + esc(r.day) : ''}</div><h1>${esc(r.name)}</h1></div></header>
-    <p class="muted pad">${r.items.length} exercises · rest ${r.restNote || r.rest + 's'} between sets</p>
-    <div class="list">
-      ${r.items.map((it, i) => `
+    <header class="top"><a class="back" href="#/">‹</a><div class="grow"><div class="eyebrow">${esc(r.source)}${r.day ? ' · ' + esc(r.day) : ''}</div><h1>${esc(r.name)}</h1></div>
+      <button class="btn ${editing ? 'primary' : ''}" id="toggle">${editing ? 'Done' : 'Edit'}</button></header>
+    <p class="muted pad">${editing ? 'Drag the dots to reorder. The new order is used when you start.' : `${r.items.length} exercises · rest ${r.restNote || r.rest + 's'} between sets`}</p>
+    <div class="list" id="rlist">
+      ${r.items.map((it, i) => editing ? `
+        <div class="row" data-i="${i}">
+          <span class="handle" aria-label="Drag to reorder">⋮⋮</span>
+          ${thumbImg(it.ex)}
+          <div class="grow"><strong>${esc(exName(it.ex))}</strong><div class="muted">${target(it)}</div></div>
+        </div>` : `
         <a class="row" href="#/ex/${it.ex}">
-          <img class="thumb" src="${img(it.ex)}" alt="" loading="lazy">
+          ${thumbImg(it.ex)}
           <div class="grow"><strong>${i + 1}. ${esc(exName(it.ex))}</strong><div class="muted">${target(it)}</div></div>
           <span class="chev">›</span>
         </a>`).join('')}
     </div>
-    <div class="actions">
-      ${r.custom ? '<button class="btn" id="edit">Edit</button><button class="btn danger" id="del">Delete</button>'
-        : '<button class="btn" id="copy">Customize a copy</button>'}
-    </div>
-    <div class="actions sticky">
+    ${editing ? `<div class="actions">
+      ${r.custom ? '<button class="btn" id="edit">Edit name, sets &amp; exercises</button><button class="btn danger" id="del">Delete workout</button>'
+        : `<button class="btn" id="copy">Customize a copy</button>${reordered ? '<button class="btn" id="reset">Reset order</button>' : ''}`}
+    </div>` : `<div class="actions sticky">
       <button class="btn primary big" id="start">Start workout</button>
       <button class="btn big" id="circuit">Start with HIIT timer</button>
-    </div>`;
+    </div>`}`;
+  $app.querySelector('#toggle').onclick = () => { editingId = editing ? null : id; viewRoutine(id); window.scrollTo(0, 0); };
+  if (editing) {
+    sortable($app.querySelector('#rlist'), {
+      item: '.row', handle: '.handle',
+      onDrop: (order) => {
+        if (r.custom) store.saveRoutine({ ...r, items: order.map((k) => r.items[k]) });
+        else store.setOrder(id, order.map((k) => r.items[k]._i ?? k));
+        viewRoutine(id);
+      },
+    });
+    const copy = $app.querySelector('#copy');
+    if (copy) copy.onclick = () => { editingId = null; openBuilder({ id: null, name: `${r.name} (copy)`, rest: r.rest, items: r.items.map(({ _i, ...it }) => ({ ...it })) }); };
+    const edit = $app.querySelector('#edit');
+    if (edit) edit.onclick = () => { editingId = null; openBuilder({ id: r.id, name: r.name, rest: r.rest, items: r.items.map((it) => ({ ...it })) }); };
+    const del = $app.querySelector('#del');
+    if (del) del.onclick = () => { if (confirm(`Delete "${r.name}"? Logged history is kept.`)) { store.deleteRoutine(r.id); editingId = null; location.hash = '#/'; } };
+    const reset = $app.querySelector('#reset');
+    if (reset) reset.onclick = () => { store.setOrder(id, null); viewRoutine(id); };
+    return;
+  }
   $app.querySelector('#start').onclick = () => startWorkout(r);
-  const copy = $app.querySelector('#copy');
-  if (copy) copy.onclick = () => openBuilder({ id: null, name: `${r.name} (copy)`, rest: r.rest, items: r.items.map((it) => ({ ...it })) });
-  const edit = $app.querySelector('#edit');
-  if (edit) edit.onclick = () => openBuilder({ id: r.id, name: r.name, rest: r.rest, items: r.items.map((it) => ({ ...it })) });
-  const del = $app.querySelector('#del');
-  if (del) del.onclick = () => { if (confirm(`Delete "${r.name}"? Logged history is kept.`)) { store.deleteRoutine(r.id); location.hash = '#/'; } };
   $app.querySelector('#circuit').onclick = () => {
     const s = store.getSettings();
     useRoutineInHiit(s.hiit, r);
@@ -250,7 +310,7 @@ function newWorkout(r) {
   const history = store.getHistory();
   return {
     id: uid(), routineId: r.id, name: r.name, start: Date.now(), idx: 0, rest: r.rest,
-    items: r.items.map((it) => makeItem(it, history)),
+    items: r.items.map(({ _i, ...it }) => makeItem(it, history)),
   };
 }
 
@@ -272,6 +332,10 @@ function makeItem(it, history = store.getHistory()) {
 }
 
 const prevLabel = (s) => (s.s ? `${s.s}s` : `${s.w ? s.w + '×' : ''}${s.r || '—'}`);
+const nextIdx = (w, from) => w.items.findIndex((x, i) => i > from && !x.skipped);
+const prevIdx = (w, from) => { for (let i = from - 1; i >= 0; i--) if (!w.items[i].skipped) return i; return -1; };
+// Sets still planned: skipped exercises only count what was already logged.
+const plannedSets = (w) => w.items.reduce((a, it) => a + (it.skipped ? it.sets.filter((s) => s.done).length : it.sets.length), 0);
 const doneSets = (w) => w.items.reduce((n, it) => n + it.sets.filter((s) => s.done).length, 0);
 
 // ---------------------------------------------------------------- active workout
@@ -296,14 +360,14 @@ function viewWorkout() {
     <div class="chips" id="chips">
       ${w.items.map((x, i) => {
         const d = x.sets.filter((s) => s.done).length;
-        return `<button class="chip ${i === w.idx ? 'on' : ''} ${d === x.sets.length ? 'done' : ''}" data-i="${i}">${i + 1}. ${esc(EXERCISES[x.ex].name)}</button>`;
+        return `<button class="chip ${i === w.idx ? 'on' : ''} ${d === x.sets.length ? 'done' : ''} ${x.skipped ? 'skipped' : ''}" data-i="${i}">${i + 1}. ${esc(EXERCISES[x.ex].name)}</button>`;
       }).join('')}
     </div>
     <div class="wbody">
     <section class="excard">
       ${photo(it.ex, 'large')}
       <div class="pad">
-        <div class="eyebrow">Exercise ${w.idx + 1} of ${w.items.length}</div>
+        <div class="eyebrow">Exercise ${w.idx + 1} of ${w.items.length}${it.skipped ? ' · skipped' : ''}</div>
         <h2>${esc(ex.name)}</h2>
         <div class="target">${target({ sets: it.sets.length, reps: it.reps, secs: it.secs })} · rest ${w.rest}s</div>
         <label class="tedit muted small">${it.secs ? 'Hold seconds' : 'Target reps'}
@@ -339,11 +403,13 @@ function viewWorkout() {
     </div>
     <div class="pad setbtns">
       <button class="link" id="addex">+ Add exercise</button>
+      ${it.skipped ? '<button class="link" id="skip">Restore exercise</button>'
+        : w.items.some((x, i) => i !== w.idx && !x.skipped) ? '<button class="link" id="skip">Skip exercise</button>' : ''}
       ${w.items.length > 1 ? '<button class="link" id="rmex">Remove exercise</button>' : ''}
     </div>
     <div class="actions navbtns">
-      <button class="btn big" id="prev" ${w.idx === 0 ? 'disabled' : ''}>‹ Prev</button>
-      <button class="btn big ${allDone ? 'primary' : ''}" id="next">${w.idx === w.items.length - 1 ? 'Finish' : 'Next ›'}</button>
+      <button class="btn big" id="prev" ${prevIdx(w, w.idx) < 0 ? 'disabled' : ''}>‹ Prev</button>
+      <button class="btn big ${allDone ? 'primary' : ''}" id="next">${nextIdx(w, w.idx) < 0 ? 'Finish' : 'Next ›'}</button>
     </div>
     </div>
     </div>`;
@@ -365,8 +431,22 @@ function viewWorkout() {
     const b = e.target.closest('[data-i]');
     if (b) go(Number(b.dataset.i));
   };
-  $app.querySelector('#prev').onclick = () => go(w.idx - 1);
-  $app.querySelector('#next').onclick = () => (w.idx < w.items.length - 1 ? go(w.idx + 1) : finishWorkout());
+  $app.querySelector('#prev').onclick = () => go(prevIdx(w, w.idx));
+  $app.querySelector('#next').onclick = () => (nextIdx(w, w.idx) >= 0 ? go(nextIdx(w, w.idx)) : finishWorkout());
+  const skip = $app.querySelector('#skip');
+  if (skip) skip.onclick = () => {
+    if (it.skipped) { delete it.skipped; save(); return viewWorkout(); }
+    it.skipped = true;
+    closeRest();
+    const n = nextIdx(w, w.idx);
+    if (n >= 0) return go(n);
+    // Nothing left after this one: go back to the last unskipped exercise, or finish.
+    const p = prevIdx(w, w.idx);
+    save();
+    if (p >= 0 && w.items.some((x) => !x.skipped && x.sets.some((s) => !s.done))) return go(p);
+    viewWorkout();
+    finishWorkout();
+  };
   $app.querySelector('#finish').onclick = () => endMenu(w);
   $app.querySelector('#quit').onclick = () => endMenu(w);
   $app.querySelector('#tgt').onchange = (e) => {
@@ -440,8 +520,9 @@ function viewWorkout() {
 function afterSet(w, it, i) {
   viewWorkout();
   const moreHere = it.sets.some((s) => !s.done);
-  const isLastExercise = w.idx === w.items.length - 1;
-  if (!moreHere && isLastExercise && w.items.every((x) => x.sets.every((s) => s.done))) {
+  const nx = nextIdx(w, w.idx);
+  const isLastExercise = nx < 0;
+  if (!moreHere && isLastExercise && w.items.every((x) => x.skipped || x.sets.every((s) => s.done))) {
     sound.finish();
     return;
   }
@@ -450,16 +531,17 @@ function afterSet(w, it, i) {
     const n = it.sets.findIndex((s) => !s.done);
     next = `Set ${n + 1} of ${it.sets.length} · ${EXERCISES[it.ex].name}`;
   } else if (!isLastExercise) {
-    next = `Next exercise: ${EXERCISES[w.items[w.idx + 1].ex].name}`;
+    next = `Next exercise: ${EXERCISES[w.items[nx].ex].name}`;
   }
   startRest(w.rest, next, !moreHere && !isLastExercise ? () => {
-    w.idx += 1; store.setActive(w);
+    w.idx = nx; store.setActive(w);
     if (location.hash === '#/workout') { viewWorkout(); window.scrollTo(0, 0); }
   } : null);
 }
 
 // Rest timer: bottom sheet so you can still edit sets while it runs.
 let rest = null;
+function closeRest() { rest?.stop(); rest = null; $sheet.hidden = true; }
 function startRest(seconds, nextLabel, advance) {
   rest?.stop();
   $sheet.hidden = false;
@@ -539,13 +621,13 @@ function finishWorkout() {
     if (confirm('No sets are marked done. Discard this workout?')) { endWorkout(); location.hash = '#/'; }
     return;
   }
-  const total = w.items.reduce((a, it) => a + it.sets.length, 0);
+  const total = plannedSets(w);
   if (n < total && !confirm(`${n} of ${total} sets done. Finish and save anyway?`)) return;
   saveWorkout(w);
 }
 
 function saveWorkout(w) {
-  const total = w.items.reduce((a, it) => a + it.sets.length, 0);
+  const total = plannedSets(w);
   const session = toSession(w, { planned: total });
   store.addSession(session);
   endWorkout();
@@ -556,7 +638,7 @@ function saveWorkout(w) {
 // End early: save what's been done so far, or throw it away.
 function endMenu(w) {
   const n = doneSets(w);
-  const total = w.items.reduce((a, it) => a + it.sets.length, 0);
+  const total = plannedSets(w);
   const opts = [];
   if (n) opts.push({ label: `End now & save (${n} of ${total} sets)`, cls: 'primary', fn: () => saveWorkout(w) });
   opts.push({
@@ -573,6 +655,7 @@ function toSession(w, extra = {}) {
       ex: it.ex,
       sets: it.sets.filter((s) => s.done).map((s) => (it.secs ? { s: Number(s.s) } : { w: s.w === '' ? '' : Number(s.w), r: Number(s.r) || 0 })),
     })).filter((e) => e.sets.length),
+    skipped: w.items.filter((it) => it.skipped && !it.sets.some((s) => s.done)).map((it) => it.ex),
     ...extra,
   };
 }
@@ -917,10 +1000,9 @@ function viewBuild() {
       ${d.items.map((it, i) => `
         <div class="bitem" data-i="${i}">
           <div class="bhead">
-            ${EXERCISES[it.ex]?.custom ? '<div class="thumb ph">🏋️</div>' : `<img class="thumb" src="${img(it.ex)}" alt="" loading="lazy">`}
+            <span class="handle" aria-label="Drag to reorder">⋮⋮</span>
+            ${thumbImg(it.ex)}
             <strong class="grow">${esc(exName(it.ex))}</strong>
-            <button class="iconbtn sm" data-act="up" ${i === 0 ? 'disabled' : ''} aria-label="Move up">↑</button>
-            <button class="iconbtn sm" data-act="down" ${i === d.items.length - 1 ? 'disabled' : ''} aria-label="Move down">↓</button>
             <button class="iconbtn sm" data-act="rm" aria-label="Remove">✕</button>
           </div>
           <div class="bctl">
@@ -962,10 +1044,7 @@ function viewBuild() {
     const it = d.items[i];
     const act = b.dataset.act;
     if (it.reps != null) it.reps = normReps(it.reps);
-    if (act === 'up' || act === 'down') {
-      const j = act === 'up' ? i - 1 : i + 1;
-      [d.items[i], d.items[j]] = [d.items[j], d.items[i]];
-    } else if (act === 'rm') d.items.splice(i, 1);
+    if (act === 'rm') d.items.splice(i, 1);
     else if (act === 'sets-') it.sets = clamp(it.sets - 1, 1, 20);
     else if (act === 'sets+') it.sets = clamp(it.sets + 1, 1, 20);
     else if (act === 'mode') {
@@ -973,6 +1052,10 @@ function viewBuild() {
     }
     viewBuild();
   };
+  sortable($app.querySelector('.bitems'), {
+    item: '.bitem', handle: '.handle',
+    onDrop: (order) => { d.items = order.map((k) => d.items[k]); viewBuild(); },
+  });
   $app.querySelector('#bcancel').onclick = () => {
     if (confirm('Discard your changes?')) { draft = null; history.length > 1 ? history.back() : (location.hash = '#/'); }
   };
@@ -1208,11 +1291,12 @@ function viewSession(id) {
     <div class="list">
       ${x.entries.map((e) => `
         <a class="row" href="#/ex/${e.ex}">
-          <img class="thumb" src="${img(e.ex)}" alt="" loading="lazy">
+          ${thumbImg(e.ex)}
           <div class="grow"><strong>${esc(EXERCISES[e.ex]?.name || e.ex)}</strong>
           <div class="muted small">${e.sets.map((s) => (s.s ? `${s.s}s` : `${s.w !== '' && s.w != null ? s.w + '×' : ''}${s.r}`)).join(' · ')}</div></div>
         </a>`).join('')}
     </div>
+    ${(x.skipped || []).length ? `<p class="pad muted small">Skipped: ${x.skipped.map((id) => esc(exName(id))).join(', ')}</p>` : ''}
     <div class="actions pad"><button class="btn danger" id="del">Delete session</button></div>`;
   $app.querySelector('#del').onclick = () => {
     if (!confirm('Delete this session from your history?')) return;

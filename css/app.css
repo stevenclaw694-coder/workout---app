@@ -325,3 +325,7 @@ input[type=text], input[type=search] { font: inherit; padding: 10px 12px; backgr
 .day.today { outline: 2px solid var(--muted); }
 .day.sel { background: var(--gold); color: var(--gold-ink); }
 .day i { position: absolute; right: 4px; bottom: 2px; font-size: 10px; font-style: normal; }
+
+.chip.skipped:not(.on) { color: var(--muted); opacity: .5; font-style: italic; }
+.handle { color: var(--muted); font-size: 22px; letter-spacing: -4px; padding: 10px 6px 10px 2px; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; flex: none; line-height: 1; }
+.row.dragging, .bitem.dragging { background: var(--card2); box-shadow: 0 6px 18px rgba(0,0,0,.5); border-color: var(--gold); position: relative; z-index: 2; }
