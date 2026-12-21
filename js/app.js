@@ -981,7 +981,7 @@ function viewHiit() {
 }
 
 // Shared full-screen runner. `screen(p)` returns the HTML for a phase; `hooks` handle the rest.
-function runPhases(phases, { screen, onEnter, onLeave, onFinish }) {
+function runPhases(phases, { screen, onEnter, onLeave, onFinish, onSkip, onEdit }) {
   let idx = 0;
   let cd = null;
   const remainingAfter = (i) => phases.slice(i + 1).reduce((a, p) => a + p.dur, 0);
@@ -1006,7 +1006,11 @@ function runPhases(phases, { screen, onEnter, onLeave, onFinish }) {
         <button class="btn big primary" id="opause">Pause</button>
         <button class="btn big" id="onext" aria-label="Skip">⏭</button>
       </div>
-      <button class="link ov-end" id="oend">End workout</button>`;
+      ${onSkip ? `<div class="ov-links">
+        <button class="link" id="oskip">Skip exercise</button>
+        <button class="link" id="oedit">Edit exercises</button>
+        <button class="link" id="oend">End workout</button>
+      </div>` : '<button class="link ov-end" id="oend">End workout</button>'}`;
     screen.bind?.(p);
     const $t = $overlay.querySelector('#ot');
     const $bar = $overlay.querySelector('#obar');
@@ -1027,6 +1031,31 @@ function runPhases(phases, { screen, onEnter, onLeave, onFinish }) {
     $overlay.querySelector('#onext').onclick = () => move(1, false);
     $overlay.querySelector('#oprev').onclick = () => move(idx > 0 ? -1 : 0, false);
     $overlay.querySelector('#oend').onclick = () => { if (confirm('End this workout?')) finish(false); };
+    if (onSkip) {
+      $overlay.querySelector('#oskip').onclick = () => {
+        const i = p.item;
+        if (!onSkip(i)) return;
+        // Drop every remaining phase of that exercise, including the rest that logs its last set.
+        for (let j = phases.length - 1; j >= idx; j--) if (phases[j].item === i || phases[j].log?.item === i) phases.splice(j, 1);
+        if (idx >= phases.length) return finish(true);
+        sound.go();
+        show();
+      };
+      $overlay.querySelector('#oedit').onclick = () => {
+        const c0 = cd;
+        const wasPaused = c0.isPaused;
+        c0.pause();
+        onEdit(p, () => { if (!wasPaused && cd === c0) cd.resume(); });
+      };
+    }
+  }
+
+  // Swap out everything after the current phase (or the current one too) once the plan has been edited.
+  function replaceFuture(list, keepCurrent) {
+    const from = keepCurrent ? idx + 1 : idx;
+    phases.splice(from, phases.length, ...list.slice(keepCurrent ? 1 : 0));
+    if (idx >= phases.length) return finish(true);
+    if (!keepCurrent) show();
   }
 
   function move(d, natural) {
@@ -1051,7 +1080,7 @@ function runPhases(phases, { screen, onEnter, onLeave, onFinish }) {
   }
 
   show();
-  return { close };
+  return { close, replaceFuture };
 }
 
 function runPlainHiit(c) {
@@ -1106,6 +1135,66 @@ function runTimedRoutine(c, r) {
       <input data-next="w" inputmode="decimal" type="number" step="any" min="0" placeholder="—" value="${esc(it.sets[si].w)}"><span>${u}</span>
     </div></div>`);
 
+  // Edit sheet: change set counts, drop or add exercises. Rebuilds the phases that are still to come.
+  function editRemaining(p, resume) {
+    const left = (it) => it.sets.filter((x) => !x.done).length;
+    const draw = () => {
+      $modal.hidden = false;
+      $modal.className = 'menu';
+      const live = w.items.map((it, i) => [it, i]).filter(([it, i]) => !it.skipped && (left(it) || i === p.item));
+      $modal.innerHTML = `<div class="panel"><h2>Edit exercises</h2>
+        ${live.map(([it, i]) => `
+          <div class="row editrow">
+            <div class="grow"><strong>${esc(EXERCISES[it.ex].name)}</strong><div class="muted small">${it.sets.filter((x) => x.done).length} done · ${it.sets.length} sets total</div></div>
+            <button class="iconbtn" data-a="minus" data-i="${i}" aria-label="One fewer set">−</button>
+            <span class="val small">${it.sets.length}</span>
+            <button class="iconbtn" data-a="plus" data-i="${i}" aria-label="One more set">+</button>
+            <button class="iconbtn" data-a="drop" data-i="${i}" aria-label="Remove exercise">✕</button>
+          </div>`).join('') || '<p class="muted">Nothing left to edit.</p>'}
+        <button class="btn big" id="eadd">＋ Add exercise</button>
+        <button class="btn big primary" id="edone">Done</button></div>`;
+      $modal.onclick = (e) => {
+        if (e.target === $modal) return finishEdit();
+        const b = e.target.closest('[data-a]');
+        if (!b) return;
+        const it = w.items[Number(b.dataset.i)];
+        if (b.dataset.a === 'plus') {
+          const lastS = it.sets[it.sets.length - 1];
+          it.sets.push({ w: lastS?.w ?? '', r: '', s: it.secs ? String(it.secs) : '', prev: '', done: false });
+        } else if (b.dataset.a === 'minus') {
+          if (it.sets.length > it.sets.filter((x) => x.done).length && it.sets.length > 1) it.sets.pop();
+        } else it.skipped = true;
+        draw();
+      };
+      $modal.querySelector('#edone').onclick = finishEdit;
+      $modal.querySelector('#eadd').onclick = () => pickExercises('Add exercises', (ids) => {
+        for (const id of ids) w.items.push(makeItem(defaultItem(id)));
+        draw();
+      });
+    };
+    const finishEdit = () => {
+      closeModal();
+      const tasks = [];
+      w.items.forEach((it, i) => {
+        if (it.skipped) return;
+        it.sets.forEach((s, k) => { if (!s.done && (i > p.item || (i === p.item && k >= p.set))) tasks.push({ item: i, set: k }); });
+      });
+      const list = [];
+      tasks.forEach((t, k) => {
+        list.push({ kind: 'work', dur: w.items[t.item].secs || c.work, ...t });
+        const nx = tasks[k + 1];
+        if (nx) list.push({ kind: 'rest', dur: nx.item !== t.item ? c.exRest : c.rest, item: nx.item, set: nx.set, log: t });
+      });
+      const first = tasks[0];
+      const same = first && first.item === p.item && first.set === p.set;
+      if (same && p.kind === 'work') runner.replaceFuture(list, true);
+      else if (same) runner.replaceFuture([p, ...list], true);
+      else runner.replaceFuture(list, false);
+      resume();
+    };
+    draw();
+  }
+
   const runner = runPhases(timedPlan(c, r), {
     screen: {
       top: (p) => `Exercise ${p.item + 1}/${n} · Set ${p.set + 1}/${itemAt(p).sets.length}`,
@@ -1131,7 +1220,14 @@ function runTimedRoutine(c, r) {
         if (nx) nx.oninput = () => setWeight(itemAt(p), p.set, nx.value);
       },
     },
-    onEnter: (p) => { if (p.kind === 'work') itemAt(p).sets[p.set].done = false; },
+    onSkip: (i) => {
+      const it = w.items[i];
+      if (it.sets.some((x) => x.done) && !confirm('Sets are already logged here. Skip the rest?')) return false;
+      it.skipped = true;
+      return true;
+    },
+    onEdit: (p, resume) => editRemaining(p, resume),
+    onEnter: (p) => { if (p.kind === 'work') { itemAt(p).sets[p.set].done = false; delete itemAt(p).skipped; } },
     onLeave: (p, d) => {
       if (p.kind !== 'work' || d <= 0) return;
       const it = itemAt(p);
