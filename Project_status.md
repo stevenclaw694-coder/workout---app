@@ -10,6 +10,8 @@ Last updated: 2026-12-21
 - Edit mode on a saved workout has "Edit name, sets & exercises" and "Delete workout" (they existed but were buried at the bottom of the page).
 - Colored phase screens are now the default for Start workout and Quick workout (`#/workout`): get ready / work / rest, tap Set done (timed holds count down), log weight and reps during rest. Bottom links: Skip exercise, Edit exercises (opens the black list screen at `#/workout/edit`, which has a Timer button to go back), End workout. HIIT timer unchanged.
 
+- Treadmill log (`#/treadmill`, card on the Workouts tab): enter date/time, minutes, distance (mi/km), incline %, avg speed (auto if blank), calories, notes. Saved to History as a `treadmill` session, viewable/deletable, included in the JSON backup (it lives in history) and CSV (new Distance, Distance unit, Incline, Avg speed, Calories, Notes columns).
+
 ## In progress / to verify
 - New this round, check on the phone: drag reorder with a finger, skip, edit/delete of the test workout.
 - Deployed and confirmed working on the phone (Pages build finished, new features visible).
