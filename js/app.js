@@ -163,7 +163,8 @@ const thumbImg = (id) => (EXERCISES[id]?.custom ? '<div class="thumb ph">🏋️
 const routes = [
   [/^#?\/?$/, viewHome],
   [/^#\/routine\/([\w-]+)$/, viewRoutine],
-  [/^#\/workout$/, viewWorkout],
+  [/^#\/workout$/, viewGuided],
+  [/^#\/workout\/edit$/, viewWorkout],
   [/^#\/build$/, viewBuild],
   [/^#\/hiit$/, viewHiit],
   [/^#\/library$/, viewLibrary],
@@ -173,6 +174,7 @@ const routes = [
 ];
 
 function render() {
+  stopGuided();
   const hash = location.hash || '#/';
   for (const [re, view] of routes) {
     const m = hash.match(re);
@@ -181,7 +183,7 @@ function render() {
       const tab = { '#/hiit': 'hiit', '#/library': 'library', '#/history': 'history' }[hash]
         || (hash.startsWith('#/ex/') ? 'library' : hash.startsWith('#/session/') ? 'history' : 'home');
       document.querySelectorAll('#tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab));
-      document.body.classList.toggle('in-workout', hash === '#/workout');
+      document.body.classList.toggle('in-workout', hash === '#/workout/edit');
       return;
     }
   }
@@ -354,6 +356,7 @@ function viewWorkout() {
     <header class="top workout-top">
       <button class="iconbtn" id="quit" aria-label="End or discard workout">✕</button>
       <div class="grow center"><strong>${esc(w.name)}</strong><div class="muted" id="elapsed">${fmt((Date.now() - w.start) / 1000)}</div></div>
+      <button class="btn" id="totimer">Timer</button>
       <button class="btn primary" id="finish">End</button>
     </header>
     <div class="chips" id="chips">
@@ -439,6 +442,7 @@ function viewWorkout() {
     if (w.idx < w.items.length - 1) return go(w.idx + 1);
     save(); viewWorkout(); finishWorkout();
   };
+  $app.querySelector('#totimer').onclick = () => { closeRest(); location.hash = '#/workout'; };
   $app.querySelector('#finish').onclick = () => endMenu(w);
   $app.querySelector('#quit').onclick = () => endMenu(w);
   $app.querySelector('#tgt').onchange = (e) => {
@@ -529,9 +533,205 @@ function afterSet(w, it, i) {
   }
   startRest(w.rest, next, !moreHere && !isLastExercise ? () => {
     w.idx = nx; store.setActive(w);
-    if (location.hash === '#/workout') { viewWorkout(); window.scrollTo(0, 0); }
+    if (location.hash === '#/workout/edit') { viewWorkout(); window.scrollTo(0, 0); }
   } : null);
 }
+
+// ---------------------------------------------------------------- guided workout (colored screens)
+// The default way to run a workout: the whole screen changes color with the phase
+// (get ready / work / rest). The black list screen above is the editor, reached from the bottom links.
+
+let guided = null;
+function stopGuided() {
+  if (!guided) return;
+  guided.stop();
+  guided = null;
+  $overlay.hidden = true;
+  document.body.classList.remove('no-scroll');
+}
+
+// First exercise at or after `from` (wrapping round) that still has sets to do.
+function todoIdx(w, from) {
+  const n = w.items.length;
+  for (let k = 0; k < n; k++) {
+    const i = (from + k) % n;
+    if (!w.items[i].skipped && w.items[i].sets.some((x) => !x.done)) return i;
+  }
+  return -1;
+}
+
+function viewGuided() {
+  const w = store.getActive();
+  if (!w) return (location.hash = '#/');
+  $app.innerHTML = '';
+  sound.keepAwake(true);
+  $overlay.hidden = false;
+  document.body.classList.add('no-scroll');
+
+  const u = unit();
+  const n = w.items.length;
+  const save = () => store.setActive(w);
+  const prepSecs = store.getSettings().hiit.prep;
+  const label = { prep: 'Get ready', work: 'Work', rest: 'Rest' };
+  const exN = (it) => esc(EXERCISES[it.ex].name);
+  const goal = (it) => (it.secs ? `Hold ${it.secs}s` : it.reps === 'max' ? 'Max reps' : `${String(it.reps).replace('-', '–')} reps`);
+  const firstTodo = (i) => w.items[i].sets.findIndex((x) => !x.done);
+  const taskAt = (i) => (i < 0 ? null : { item: i, set: firstTodo(i) });
+  let cd = null;
+  let tickId = null;
+  const clear = () => { cd?.stop(); cd = null; clearInterval(tickId); };
+  guided = { stop: clear };
+
+  const setWeight = (it, from, v) => { for (let j = from; j < it.sets.length; j++) if (j === from || !it.sets[j].done) it.sets[j].w = v; };
+  const logRow = (it, si) => (it.secs ? '' : `
+    <div class="ov-log">
+      <div class="small">Log set ${si + 1}: ${exN(it)}</div>
+      <div class="ov-inputs">
+        <input data-log="w" inputmode="decimal" type="number" step="any" min="0" placeholder="—" value="${esc(it.sets[si].w)}"><span>${u} ×</span>
+        <input data-log="r" inputmode="numeric" type="number" min="0" placeholder="${esc(repGuess(it.reps))}" value="${esc(it.sets[si].r)}"><span>reps</span>
+      </div>
+    </div>`);
+  const bindLog = (it, si) => {
+    $overlay.querySelectorAll('[data-log]').forEach((inp) => {
+      inp.oninput = () => { if (inp.dataset.log === 'w') setWeight(it, si, inp.value); else it.sets[si].r = inp.value; save(); };
+    });
+  };
+  const nextWeightRow = (it, si) => (it.secs ? '' : `
+    <div class="ov-log"><div class="ov-inputs">
+      <span class="small">Weight for set ${si + 1}</span>
+      <input data-next="w" inputmode="decimal" type="number" step="any" min="0" placeholder="—" value="${esc(it.sets[si].w)}"><span>${u}</span>
+    </div></div>`);
+
+  function start(kind, t) {
+    if (!t) return finishScreen();
+    w.idx = t.item; save();
+    if (kind === 'prep' && !prepSecs) kind = 'work';
+    show({ kind, item: t.item, set: t.set });
+  }
+
+  function finishScreen() {
+    clear();
+    $overlay.className = 'ready';
+    const sets = doneSets(w);
+    const lastDone = w.lastLog;
+    $overlay.innerHTML = `
+      <div class="ov-label">${todoIdx(w, 0) < 0 ? 'Done! 🎉' : 'Stopped'}</div>
+      <div class="ov-name">${sets} sets · ${fmt((Date.now() - w.start) / 1000)}</div>
+      ${lastDone ? logRow(w.items[lastDone.item], lastDone.set) : ''}
+      <div class="ov-btns">
+        ${sets ? '<button class="btn big" id="odiscard">Discard</button><button class="btn big primary" id="osave">Save</button>'
+          : '<button class="btn big primary" id="odiscard">Close</button>'}
+      </div>
+      <div class="ov-links"><button class="link" id="oedit">Edit exercises</button></div>`;
+    if (lastDone) bindLog(w.items[lastDone.item], lastDone.set);
+    $overlay.querySelector('#oedit').onclick = () => { location.hash = '#/workout/edit'; };
+    $overlay.querySelector('#odiscard').onclick = () => {
+      if (sets && !confirm('Discard this workout? Nothing will be saved.')) return;
+      endWorkout(); location.hash = '#/';
+    };
+    const $save = $overlay.querySelector('#osave');
+    if ($save) $save.onclick = () => saveWorkout(w);
+    sound.finish();
+  }
+
+  function show(p) {
+    clear();
+    const it = w.items[p.item];
+    const s = it.sets[p.set];
+    const hold = p.kind === 'work' && it.secs;
+    const isTimer = p.kind !== 'work' || hold;
+    const dur = p.kind === 'prep' ? prepSecs : p.kind === 'rest' ? p.dur : hold ? Math.max(1, Number(s.s) || it.secs) : 0;
+    const planned = plannedSets(w);
+    const prevT = (() => { for (let i = p.item - 1; i >= 0; i--) if (!w.items[i].skipped && firstTodo(i) >= 0) return taskAt(i); return null; })();
+    const nextT = (() => { for (let i = p.item + 1; i < n; i++) if (!w.items[i].skipped && firstTodo(i) >= 0) return taskAt(i); return null; })();
+
+    let body;
+    if (p.kind === 'work') {
+      body = `${photo(it.ex, 'ov-photo')}
+        <div class="ov-name">${exN(it)}</div>
+        <div class="ov-sub">${goal(it)}${!it.secs && s.w !== '' ? ` · ${esc(s.w)} ${u}` : ''}</div>`;
+    } else {
+      const newEx = p.kind === 'prep' || p.log?.item !== p.item;
+      body = `
+        ${p.log ? logRow(w.items[p.log.item], p.log.set) : ''}
+        ${newEx ? photo(it.ex, 'ov-photo small') : ''}
+        <div class="ov-name">Next: ${exN(it)}</div>
+        <div class="ov-sub">Set ${p.set + 1} of ${it.sets.length} · ${goal(it)}</div>
+        ${newEx ? nextWeightRow(it, p.set) : ''}`;
+    }
+    const main = { prep: 'Start now', work: hold ? 'Done' : 'Set done', rest: 'Skip rest' }[p.kind];
+
+    $overlay.className = p.kind === 'prep' ? 'ready' : p.kind;
+    $overlay.innerHTML = `
+      <div class="ov-top"><span>Exercise ${p.item + 1}/${n} · Set ${p.set + 1}/${it.sets.length}</span><span id="ototal"></span></div>
+      <div class="ov-label">${label[p.kind]}</div>
+      ${body}
+      <div class="ov-time" id="ot">${fmt(dur)}</div>
+      <div class="bar"><i id="obar"></i></div>
+      <div class="ov-btns">
+        <button class="btn big" id="oprev" aria-label="Previous exercise" ${prevT ? '' : 'disabled'}>⏮</button>
+        <button class="btn big primary" id="omain">${main}</button>
+        <button class="btn big" id="onext" aria-label="Next exercise" ${nextT ? '' : 'disabled'}>⏭</button>
+      </div>
+      <div class="ov-links">
+        <button class="link" id="oskip">Skip exercise</button>
+        <button class="link" id="oedit">Edit exercises</button>
+        <button class="link" id="oend">End workout</button>
+      </div>`;
+    const $t = $overlay.querySelector('#ot');
+    const $bar = $overlay.querySelector('#obar');
+    const $total = $overlay.querySelector('#ototal');
+    const clock = () => { $total.textContent = fmt((Date.now() - w.start) / 1000); };
+
+    if (p.log) bindLog(w.items[p.log.item], p.log.set);
+    const nx = $overlay.querySelector('[data-next]');
+    if (nx) nx.oninput = () => { setWeight(it, p.set, nx.value); save(); };
+
+    const completeSet = () => {
+      s.done = true;
+      delete it.skipped;
+      if (!it.secs && s.r === '') s.r = repGuess(it.reps);
+      if (it.secs) s.s = String(hold ? dur : (s.s || it.secs));
+      w.lastLog = { item: p.item, set: p.set };
+      save();
+      const t = taskAt(todoIdx(w, p.item));
+      if (!t) return finishScreen();
+      sound.stop();
+      if (w.rest > 0) { w.idx = t.item; save(); show({ kind: 'rest', ...t, dur: w.rest, log: { item: p.item, set: p.set } }); } else { start('work', t); }
+    };
+    const toWork = (natural) => { if (natural) sound.go(); start('work', { item: p.item, set: p.set }); };
+
+    clock();
+    if (isTimer) {
+      cd = new Countdown({
+        onTick: (sec, prog) => { $t.textContent = fmt(sec); $bar.style.width = `${Math.min(100, prog * 100)}%`; clock(); },
+        onDone: () => (hold ? completeSet() : toWork(true)),
+      });
+      cd.start(dur);
+    } else {
+      const t0 = Date.now();
+      $bar.style.width = `${Math.min(100, (doneSets(w) / planned) * 100)}%`;
+      tickId = setInterval(() => { $t.textContent = fmt((Date.now() - t0) / 1000); clock(); }, 250);
+      $t.textContent = fmt(0);
+    }
+
+    $overlay.querySelector('#omain').onclick = () => (p.kind === 'work' ? completeSet() : toWork(false));
+    $overlay.querySelector('#oprev').onclick = () => start('prep', prevT);
+    $overlay.querySelector('#onext').onclick = () => start('prep', nextT);
+    $overlay.querySelector('#oskip').onclick = () => {
+      if (it.sets.some((x) => x.done) && !confirm('Sets are already logged here. Skip the rest?')) return;
+      it.skipped = true; save();
+      start('prep', taskAt(todoIdx(w, p.item)));
+    };
+    $overlay.querySelector('#oedit').onclick = () => { location.hash = '#/workout/edit'; };
+    $overlay.querySelector('#oend').onclick = () => endMenu(w);
+  }
+
+  const t0 = taskAt(todoIdx(w, w.idx));
+  start(doneSets(w) === 0 ? 'prep' : 'work', t0);
+  guided.stop = clear;
+}
+
 
 // Rest timer: bottom sheet so you can still edit sets while it runs.
 let rest = null;
