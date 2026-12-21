@@ -1,6 +1,6 @@
 # Project status
 
-Last updated: 2026-12-15
+Last updated: 2026-12-21
 
 ## Done
 - Original app: poster routines, set logging, rest timer, timed holds, HIIT timer, exercise library, history, backup export/import.
@@ -8,6 +8,7 @@ Last updated: 2026-12-15
 - Skip exercise mid-workout: one "Skip exercise" link, nothing else about the running workout changed (not recorded; session shows what was skipped). Doing a set on a skipped exercise un-skips it.
 - Edit button on every workout page: drag the ⋮⋮ handles to reorder before starting. Custom workouts save the order; built-in ones store an order override (included in backup) with Reset order. Builder also uses drag handles.
 - Edit mode on a saved workout has "Edit name, sets & exercises" and "Delete workout" (they existed but were buried at the bottom of the page).
+- Colored phase screens are now the default for Start workout and Quick workout (`#/workout`): get ready / work / rest, tap Set done (timed holds count down), log weight and reps during rest. Bottom links: Skip exercise, Edit exercises (opens the black list screen at `#/workout/edit`, which has a Timer button to go back), End workout. HIIT timer unchanged.
 
 ## In progress / to verify
 - New this round, check on the phone: drag reorder with a finger, skip, edit/delete of the test workout.

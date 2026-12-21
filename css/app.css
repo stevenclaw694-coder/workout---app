@@ -329,3 +329,7 @@ input[type=text], input[type=search] { font: inherit; padding: 10px 12px; backgr
 .handle { color: var(--muted); font-size: 22px; letter-spacing: -4px; padding: 10px 6px 10px 2px; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; flex: none; line-height: 1; }
 .row.dragging, .bitem.dragging { background: var(--card2); box-shadow: 0 6px 18px rgba(0,0,0,.5); border-color: var(--gold); position: relative; z-index: 2; }
 #app:has(.handle) .top { border-bottom: 2px solid var(--gold); }
+
+.ov-links { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 22px; margin-top: 14px; }
+.ov-links .link { color: #fff; opacity: .85; }
+.ov-btns .btn:disabled { opacity: .35; }
