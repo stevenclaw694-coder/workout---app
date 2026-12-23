@@ -167,6 +167,7 @@ const routes = [
   [/^#\/workout\/edit$/, viewWorkout],
   [/^#\/build$/, viewBuild],
   [/^#\/hiit$/, viewHiit],
+  [/^#\/treadmill$/, viewTreadmill],
   [/^#\/library$/, viewLibrary],
   [/^#\/ex\/([\w-]+)$/, viewExercise],
   [/^#\/history$/, viewHistory],
@@ -224,6 +225,12 @@ function viewHome() {
         <span class="chev">›</span>
       </a>`;
     }).join('')}
+    <a class="card routine" href="#/treadmill">
+      <div class="thumbs icon">🏃</div>
+      <div class="grow"><div class="eyebrow">Cardio</div><strong>Treadmill</strong>
+      <div class="muted">Log time, distance, incline and speed</div></div>
+      <span class="chev">›</span>
+    </a>
     <a class="card routine" href="#/hiit">
       <div class="thumbs icon">⏱️</div>
       <div class="grow"><div class="eyebrow">Intervals</div><strong>HIIT Timer</strong>
@@ -974,7 +981,7 @@ function viewHiit() {
 }
 
 // Shared full-screen runner. `screen(p)` returns the HTML for a phase; `hooks` handle the rest.
-function runPhases(phases, { screen, onEnter, onLeave, onFinish }) {
+function runPhases(phases, { screen, onEnter, onLeave, onFinish, onSkip, onEdit }) {
   let idx = 0;
   let cd = null;
   const remainingAfter = (i) => phases.slice(i + 1).reduce((a, p) => a + p.dur, 0);
@@ -999,7 +1006,11 @@ function runPhases(phases, { screen, onEnter, onLeave, onFinish }) {
         <button class="btn big primary" id="opause">Pause</button>
         <button class="btn big" id="onext" aria-label="Skip">⏭</button>
       </div>
-      <button class="link ov-end" id="oend">End workout</button>`;
+      ${onSkip ? `<div class="ov-links">
+        <button class="link" id="oskip">Skip exercise</button>
+        <button class="link" id="oedit">Edit exercises</button>
+        <button class="link" id="oend">End workout</button>
+      </div>` : '<button class="link ov-end" id="oend">End workout</button>'}`;
     screen.bind?.(p);
     const $t = $overlay.querySelector('#ot');
     const $bar = $overlay.querySelector('#obar');
@@ -1020,6 +1031,31 @@ function runPhases(phases, { screen, onEnter, onLeave, onFinish }) {
     $overlay.querySelector('#onext').onclick = () => move(1, false);
     $overlay.querySelector('#oprev').onclick = () => move(idx > 0 ? -1 : 0, false);
     $overlay.querySelector('#oend').onclick = () => { if (confirm('End this workout?')) finish(false); };
+    if (onSkip) {
+      $overlay.querySelector('#oskip').onclick = () => {
+        const i = p.item;
+        if (!onSkip(i)) return;
+        // Drop every remaining phase of that exercise, including the rest that logs its last set.
+        for (let j = phases.length - 1; j >= idx; j--) if (phases[j].item === i || phases[j].log?.item === i) phases.splice(j, 1);
+        if (idx >= phases.length) return finish(true);
+        sound.go();
+        show();
+      };
+      $overlay.querySelector('#oedit').onclick = () => {
+        const c0 = cd;
+        const wasPaused = c0.isPaused;
+        c0.pause();
+        onEdit(p, () => { if (!wasPaused && cd === c0) cd.resume(); });
+      };
+    }
+  }
+
+  // Swap out everything after the current phase (or the current one too) once the plan has been edited.
+  function replaceFuture(list, keepCurrent) {
+    const from = keepCurrent ? idx + 1 : idx;
+    phases.splice(from, phases.length, ...list.slice(keepCurrent ? 1 : 0));
+    if (idx >= phases.length) return finish(true);
+    if (!keepCurrent) show();
   }
 
   function move(d, natural) {
@@ -1044,7 +1080,7 @@ function runPhases(phases, { screen, onEnter, onLeave, onFinish }) {
   }
 
   show();
-  return { close };
+  return { close, replaceFuture };
 }
 
 function runPlainHiit(c) {
@@ -1099,6 +1135,66 @@ function runTimedRoutine(c, r) {
       <input data-next="w" inputmode="decimal" type="number" step="any" min="0" placeholder="—" value="${esc(it.sets[si].w)}"><span>${u}</span>
     </div></div>`);
 
+  // Edit sheet: change set counts, drop or add exercises. Rebuilds the phases that are still to come.
+  function editRemaining(p, resume) {
+    const left = (it) => it.sets.filter((x) => !x.done).length;
+    const draw = () => {
+      $modal.hidden = false;
+      $modal.className = 'menu';
+      const live = w.items.map((it, i) => [it, i]).filter(([it, i]) => !it.skipped && (left(it) || i === p.item));
+      $modal.innerHTML = `<div class="panel"><h2>Edit exercises</h2>
+        ${live.map(([it, i]) => `
+          <div class="row editrow">
+            <div class="grow"><strong>${esc(EXERCISES[it.ex].name)}</strong><div class="muted small">${it.sets.filter((x) => x.done).length} done · ${it.sets.length} sets total</div></div>
+            <button class="iconbtn" data-a="minus" data-i="${i}" aria-label="One fewer set">−</button>
+            <span class="val small">${it.sets.length}</span>
+            <button class="iconbtn" data-a="plus" data-i="${i}" aria-label="One more set">+</button>
+            <button class="iconbtn" data-a="drop" data-i="${i}" aria-label="Remove exercise">✕</button>
+          </div>`).join('') || '<p class="muted">Nothing left to edit.</p>'}
+        <button class="btn big" id="eadd">＋ Add exercise</button>
+        <button class="btn big primary" id="edone">Done</button></div>`;
+      $modal.onclick = (e) => {
+        if (e.target === $modal) return finishEdit();
+        const b = e.target.closest('[data-a]');
+        if (!b) return;
+        const it = w.items[Number(b.dataset.i)];
+        if (b.dataset.a === 'plus') {
+          const lastS = it.sets[it.sets.length - 1];
+          it.sets.push({ w: lastS?.w ?? '', r: '', s: it.secs ? String(it.secs) : '', prev: '', done: false });
+        } else if (b.dataset.a === 'minus') {
+          if (it.sets.length > it.sets.filter((x) => x.done).length && it.sets.length > 1) it.sets.pop();
+        } else it.skipped = true;
+        draw();
+      };
+      $modal.querySelector('#edone').onclick = finishEdit;
+      $modal.querySelector('#eadd').onclick = () => pickExercises('Add exercises', (ids) => {
+        for (const id of ids) w.items.push(makeItem(defaultItem(id)));
+        draw();
+      });
+    };
+    const finishEdit = () => {
+      closeModal();
+      const tasks = [];
+      w.items.forEach((it, i) => {
+        if (it.skipped) return;
+        it.sets.forEach((s, k) => { if (!s.done && (i > p.item || (i === p.item && k >= p.set))) tasks.push({ item: i, set: k }); });
+      });
+      const list = [];
+      tasks.forEach((t, k) => {
+        list.push({ kind: 'work', dur: w.items[t.item].secs || c.work, ...t });
+        const nx = tasks[k + 1];
+        if (nx) list.push({ kind: 'rest', dur: nx.item !== t.item ? c.exRest : c.rest, item: nx.item, set: nx.set, log: t });
+      });
+      const first = tasks[0];
+      const same = first && first.item === p.item && first.set === p.set;
+      if (same && p.kind === 'work') runner.replaceFuture(list, true);
+      else if (same) runner.replaceFuture([p, ...list], true);
+      else runner.replaceFuture(list, false);
+      resume();
+    };
+    draw();
+  }
+
   const runner = runPhases(timedPlan(c, r), {
     screen: {
       top: (p) => `Exercise ${p.item + 1}/${n} · Set ${p.set + 1}/${itemAt(p).sets.length}`,
@@ -1124,7 +1220,14 @@ function runTimedRoutine(c, r) {
         if (nx) nx.oninput = () => setWeight(itemAt(p), p.set, nx.value);
       },
     },
-    onEnter: (p) => { if (p.kind === 'work') itemAt(p).sets[p.set].done = false; },
+    onSkip: (i) => {
+      const it = w.items[i];
+      if (it.sets.some((x) => x.done) && !confirm('Sets are already logged here. Skip the rest?')) return false;
+      it.skipped = true;
+      return true;
+    },
+    onEdit: (p, resume) => editRemaining(p, resume),
+    onEnter: (p) => { if (p.kind === 'work') { itemAt(p).sets[p.set].done = false; delete itemAt(p).skipped; } },
     onLeave: (p, d) => {
       if (p.kind !== 'work' || d <= 0) return;
       const it = itemAt(p);
@@ -1350,7 +1453,7 @@ const dayKey = (t) => { const d = new Date(t); return `${d.getFullYear()}-${d.ge
 const sessionRow = (x) => `
   <a class="row" href="#/session/${x.id}">
     <div class="grow"><strong>${esc(x.name)}</strong>
-    <div class="muted small">${dateStr(x.start)} · ${fmt((x.end - x.start) / 1000)}${x.type === 'hiit' ? ` · ${x.hiit.roundsDone} sets` : ` · ${x.entries.reduce((a, e) => a + e.sets.length, 0)} sets`}</div></div>
+    <div class="muted small">${dateStr(x.start)} · ${fmt((x.end - x.start) / 1000)}${x.type === 'hiit' ? ` · ${x.hiit.roundsDone} sets` : x.type === 'treadmill' ? treadSummary(x.treadmill) : ` · ${x.entries.reduce((a, e) => a + e.sets.length, 0)} sets`}</div></div>
     <span class="chev">›</span>
   </a>`;
 
@@ -1391,12 +1494,16 @@ function calendarHtml(h) {
 function exportCSV() {
   const u = unit();
   const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-  const rows = [['Date', 'Start time', 'Workout', 'Duration (min)', 'Exercise', 'Set', `Weight (${u})`, 'Reps', 'Seconds']];
+  const rows = [['Date', 'Start time', 'Workout', 'Duration (min)', 'Exercise', 'Set', `Weight (${u})`, 'Reps', 'Seconds', 'Distance', 'Distance unit', 'Incline (%)', 'Avg speed', 'Calories', 'Notes']];
   const pad2 = (n) => String(n).padStart(2, '0');
   for (const x of [...store.getHistory()].reverse()) {
     const d = new Date(x.start);
     const base = [`${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`, `${pad2(d.getHours())}:${pad2(d.getMinutes())}`, x.name, ((x.end - x.start) / 60000).toFixed(1)];
     if (x.type === 'hiit') rows.push([...base, 'HIIT intervals', '', '', '', x.hiit.roundsDone * x.hiit.work]);
+    if (x.type === 'treadmill') {
+      const t = x.treadmill;
+      rows.push([...base, 'Treadmill', '', '', '', Math.round(t.mins * 60), t.dist ?? '', t.dist ? t.distUnit : '', t.incline ?? '', t.speed ?? '', t.cal ?? '', t.notes ?? '']);
+    }
     for (const e of x.entries || []) {
       e.sets.forEach((s, i) => rows.push([...base, exName(e.ex), i + 1, s.w ?? '', s.s ? '' : (s.r ?? ''), s.s ?? '']));
     }
@@ -1472,6 +1579,7 @@ function viewSession(id) {
   const x = store.getSession(id);
   if (!x) return (location.hash = '#/history');
   const u = unit();
+  if (x.type === 'treadmill') return viewTreadmillSession(x);
   const volume = x.entries.reduce((a, e) => a + e.sets.reduce((b, s) => b + (Number(s.w) || 0) * (Number(s.r) || 0), 0), 0);
   $app.innerHTML = `
     <header class="top"><a class="back" href="#/history">‹</a><div><div class="eyebrow">${dateStr(x.start)} · ${timeStr(x.start)}</div><h1>${esc(x.name)}</h1></div></header>
@@ -1495,6 +1603,77 @@ function viewSession(id) {
   $app.querySelector('#del').onclick = () => {
     if (!confirm('Delete this session from your history?')) return;
     store.deleteSession(id);
+    location.hash = '#/history';
+  };
+}
+
+// ---------------------------------------------------------------- treadmill
+// A plain log form: nothing is timed, you just enter what the machine showed.
+
+const numOrNull = (v) => { const n = parseFloat(String(v).replace(',', '.')); return Number.isFinite(n) && n >= 0 ? n : null; };
+const trim = (n) => String(Math.round(n * 100) / 100);
+
+function treadSummary(t) {
+  return [`${trim(t.mins)} min`, t.dist ? `${trim(t.dist)} ${t.distUnit}` : '', t.incline ? `${trim(t.incline)}% incline` : ''].filter(Boolean).map((p) => ` · ${p}`).join('');
+}
+
+const localInput = (t) => {
+  const d = new Date(t), p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+};
+
+function viewTreadmill() {
+  const last = store.getHistory().find((x) => x.type === 'treadmill')?.treadmill;
+  const du = last?.distUnit || store.getSettings().distUnit || 'mi';
+  $app.innerHTML = `
+    <header class="top"><a class="back" href="#/">‹</a><div><div class="eyebrow">Cardio</div><h1>Treadmill</h1></div></header>
+    <form class="pad" id="tm" autocomplete="off">
+      <label class="field">When<input type="datetime-local" id="when" value="${localInput(Date.now())}" required></label>
+      <label class="field">Time (minutes)<input type="number" id="mins" inputmode="decimal" step="any" min="0" placeholder="30" required></label>
+      <label class="field">Distance
+        <span class="row2"><input type="number" id="dist" inputmode="decimal" step="any" min="0" placeholder="optional">
+        <select id="du"><option ${du === 'mi' ? 'selected' : ''}>mi</option><option ${du === 'km' ? 'selected' : ''}>km</option></select></span></label>
+      <label class="field">Incline (%)<input type="number" id="inc" inputmode="decimal" step="any" min="0" placeholder="${last?.incline ?? 'optional'}"></label>
+      <label class="field">Avg speed (<span id="spu">${du}</span>/h)<input type="number" id="spd" inputmode="decimal" step="any" min="0" placeholder="auto from time and distance"></label>
+      <label class="field">Calories<input type="number" id="cal" inputmode="numeric" step="any" min="0" placeholder="optional"></label>
+      <label class="field">Notes<input type="text" id="notes" placeholder="optional"></label>
+      <div class="actions"><button class="btn primary big" type="submit">Save treadmill</button></div>
+    </form>`;
+  const $ = (id) => $app.querySelector('#' + id);
+  $('du').onchange = () => { $('spu').textContent = $('du').value; };
+  $('tm').onsubmit = (e) => {
+    e.preventDefault();
+    const mins = numOrNull($('mins').value);
+    if (!mins) return alert('Enter the time in minutes.');
+    const start = new Date($('when').value).getTime() || Date.now();
+    const dist = numOrNull($('dist').value);
+    let speed = numOrNull($('spd').value);
+    if (speed == null && dist) speed = Math.round((dist / (mins / 60)) * 100) / 100;
+    const distUnit = $('du').value;
+    const t = { mins, dist, distUnit, incline: numOrNull($('inc').value), speed, cal: numOrNull($('cal').value), notes: $('notes').value.trim() };
+    const id = uid();
+    store.addSession({ id, type: 'treadmill', name: 'Treadmill', start, end: start + mins * 60000, entries: [], treadmill: t });
+    const st = store.getSettings(); st.distUnit = distUnit; store.saveSettings(st);
+    location.hash = `#/session/${id}`;
+  };
+}
+
+function viewTreadmillSession(x) {
+  const t = x.treadmill;
+  const stat = (v, l) => `<div><strong>${v}</strong><span class="muted small">${l}</span></div>`;
+  $app.innerHTML = `
+    <header class="top"><a class="back" href="#/history">‹</a><div><div class="eyebrow">${dateStr(x.start)} · ${timeStr(x.start)}</div><h1>Treadmill</h1></div></header>
+    <div class="stats pad">${stat(trim(t.mins), 'minutes')}${t.dist ? stat(trim(t.dist), esc(t.distUnit)) : ''}</div>
+    <div class="stats pad">
+      ${t.incline != null ? stat(trim(t.incline) + '%', 'incline') : ''}
+      ${t.speed ? stat(trim(t.speed), `${esc(t.distUnit)}/h`) : ''}
+      ${t.cal ? stat(trim(t.cal), 'calories') : ''}
+    </div>
+    ${t.notes ? `<p class="pad">${esc(t.notes)}</p>` : ''}
+    <div class="actions pad"><button class="btn danger" id="del">Delete session</button></div>`;
+  $app.querySelector('#del').onclick = () => {
+    if (!confirm('Delete this session from your history?')) return;
+    store.deleteSession(x.id);
     location.hash = '#/history';
   };
 }
