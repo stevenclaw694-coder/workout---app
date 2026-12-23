@@ -53,3 +53,4 @@ After you change app files, bump `SHELL` in `sw.js` so installed copies refresh.
 - Photos: [free-exercise-db](https://github.com/yuhonas/free-exercise-db), released into the public domain (Unlicense).
 
 - 
+ 
